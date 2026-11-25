@@ -51,10 +51,28 @@ func (s *session) handleUDPStream(ctx context.Context, st *stream) {
 	}
 	firstDest := singbridge.ToDestination(request.Destination, net.Network_UDP)
 
+	// 请求头里的目标只是占位(Surge 的 NAT 测试写 0.0.0.0:0)时,先读第一个包,拿它的真实目标去分派。
+	// 否则整条会话按 0.0.0.0:0 走路由,命中默认的 geoip:private → block,所有包被丢、一个回应都没有,
+	// Surge 显示 Blocked、出口 IP 为空(#1677);mihomo / sing-box 会把第一个真实目标写进请求头,所以不受影响。
+	var pending *buf.Buffer
+	if !request.IsConnect && uotPlaceholderDest(firstDest) {
+		b, perr := readUoTPacket(r, false, firstDest)
+		if perr != nil {
+			buf.ReleaseMulti(r.Buffer)
+			s.finishStream(st.sid, nil)
+			return
+		}
+		pending = b
+		firstDest = *b.UDP
+	}
+
 	// uot full-cone 只在这里 Dispatch 一次,之后逐包目标写进同一条 link ——
 	// 所以访问日志只记得到首个目标。UDP 目标多为 IP 字面量,影响有限。
 	link, err := s.dispatcher.Dispatch(accessLogCtx(ctx, firstDest), firstDest)
 	if err != nil {
+		if pending != nil {
+			pending.Release()
+		}
 		buf.ReleaseMulti(r.Buffer)
 		errors.LogWarning(ctx, "anytls: UDP dispatcher error, streamId=", st.sid, " err=", err)
 		s.finishStream(st.sid, nil)
@@ -81,29 +99,50 @@ func (s *session) handleUDPStream(ctx context.Context, st *stream) {
 
 	// uplink:逐包解析(connected 用固定目标;not-connected 每包前缀带目标)→ 设 buf.UDP → 写进同一条 link。
 	for {
-		dest := firstDest
-		if !request.IsConnect {
-			addr, aerr := uot.AddrParser.ReadAddrPort(r)
-			if aerr != nil {
+		b := pending
+		pending = nil
+		if b == nil {
+			var perr error
+			if b, perr = readUoTPacket(r, request.IsConnect, firstDest); perr != nil {
 				return
 			}
-			dest = singbridge.ToDestination(addr, net.Network_UDP)
 		}
-		var length uint16
-		if berr := binary.Read(r, binary.BigEndian, &length); berr != nil {
-			return
-		}
-		b := buf.New()
-		if _, rerr := b.ReadFullFrom(r, int32(length)); rerr != nil {
-			b.Release()
-			return
-		}
-		d := dest
-		b.UDP = &d
 		if werr := link.Writer.WriteMultiBuffer(buf.MultiBuffer{b}); werr != nil {
 			return
 		}
 	}
+}
+
+// readUoTPacket 读一个上行 UoT 包,返回的 buffer 已设好 buf.UDP(目标):
+// connected 用固定目标 fixed;not-connected 每包前缀带目标。
+func readUoTPacket(r *buf.BufferedReader, connected bool, fixed net.Destination) (*buf.Buffer, error) {
+	dest := fixed
+	if !connected {
+		addr, err := uot.AddrParser.ReadAddrPort(r)
+		if err != nil {
+			return nil, err
+		}
+		dest = singbridge.ToDestination(addr, net.Network_UDP)
+	}
+	var length uint16
+	if err := binary.Read(r, binary.BigEndian, &length); err != nil {
+		return nil, err
+	}
+	b := buf.New()
+	if _, err := b.ReadFullFrom(r, int32(length)); err != nil {
+		b.Release()
+		return nil, err
+	}
+	b.UDP = &dest
+	return b, nil
+}
+
+// uotPlaceholderDest 请求头目标是不是占位:端口 0,或 0.0.0.0 / :: 这类未指定地址。
+func uotPlaceholderDest(d net.Destination) bool {
+	if d.Port == 0 {
+		return true
+	}
+	return d.Address.Family().IsIP() && d.Address.IP().IsUnspecified()
 }
 
 // udpDownlink 从 freedom link 读回 UDP 包,逐包封成 UoT 帧发回客户端:
