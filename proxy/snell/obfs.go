@@ -515,7 +515,11 @@ func (c *tlsObfsServerConn) Read(p []byte) (int, error) {
 	}
 	if c.firstRequest {
 		c.firstRequest = false
-		return c.readRecordPayload(p, 9*16-4)
+		// 客户端可以先发一份空载荷的握手(读先于写时,obfs-local 与旧版 MeowX 都会),ticket 长度是 0。
+		// 这里不能回 (0, nil):SS-2022 的读取器把它当 EOF 直接关连接。空的就接着读下一条 record。
+		if n, err := c.readRecordPayload(p, 9*16-4); n > 0 || err != nil {
+			return n, err
+		}
 	}
 	if !c.sessionTicketDone {
 		c.sessionTicketDone = true
@@ -533,7 +537,12 @@ func (c *tlsObfsServerConn) Read(p []byte) (int, error) {
 			return 0, err
 		}
 	}
-	return c.readRecordPayload(p, 3)
+	// 空 record 不算数据:io.Reader 回 (0, nil) 会被上层当成没有进展甚至 EOF
+	for {
+		if n, err := c.readRecordPayload(p, 3); n > 0 || err != nil {
+			return n, err
+		}
+	}
 }
 
 func (c *tlsObfsServerConn) readRecordPayload(p []byte, discardLen int) (int, error) {
