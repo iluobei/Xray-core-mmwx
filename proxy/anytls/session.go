@@ -393,10 +393,12 @@ func (s *session) sendStreamData(sid uint32, data buf.MultiBuffer, packetIndex u
 			binary.BigEndian.PutUint16(p[5:7], uint16(chunk.Len()))
 			merge, _ := buf.MergeMulti(buf.MultiBuffer{b}, chunk)
 			s.writeMu.Lock()
-			if err := s.writePacketWithPadding(packetIndex, merge); err != nil {
+			err := s.writePacketWithPadding(packetIndex, merge)
+			// 出错也要解锁:从前持着 writeMu 直接返回,这个会话之后所有写都卡死,读写 goroutine 连同连接一起挂着
+			s.writeMu.Unlock()
+			if err != nil {
 				return err
 			}
-			s.writeMu.Unlock()
 		} else {
 			s.writeMu.Lock()
 			err := s.fw.writeMultiBuffer(cmdPSH, sid, chunk)
