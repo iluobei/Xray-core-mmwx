@@ -85,13 +85,21 @@ func (s *session) handleUDPStream(ctx context.Context, st *stream) {
 	st.uotDest = firstDest
 	// 流在别处结束(st.close 取消 ctx)时关掉 link.Writer:等令牌的 RateWriter 认 ctx 自己会退,
 	// 出站 pipe 满时的等待要关 pipe 才解得开。link 不回写到 st 上,免得和会话关闭时的 st.close 竞争。
-	context.AfterFunc(ctx, func() { common.Close(link.Writer) })
+	// 同时 Interrupt 下行 pipe,叫醒卡在读下行上的 udpDownlink(见下方 defer)。
+	context.AfterFunc(ctx, func() {
+		common.Close(link.Writer)
+		common.Interrupt(link.Reader)
+	})
 
 	defer func() {
 		// BufferedReader 里可能还压着半帧没解析完的数据。
 		buf.ReleaseMulti(r.Buffer)
 		common.Close(link.Writer)
-		common.Close(link.Reader)
+		// 上行结束(客户端 FIN / 流被中止 / 写出站失败)这条 UDP 流就结束了,下行由入站自己 Interrupt 掉。
+		// 不能指望出站关下行 pipe:pipe.Reader 没有 Close(common.Close 是空操作),而 sniffing 改写目标
+		// (routeOnly=false)后出站 link 被 EndpointOverrideReader/Writer 包着,freedom / handler 的
+		// Close 也传不到 pipe 上 —— udpDownlink 会永远卡在 ReadMultiBuffer,连带整个会话不放(#1962)。
+		common.Interrupt(link.Reader)
 		s.finishStream(st.sid, nil)
 	}()
 

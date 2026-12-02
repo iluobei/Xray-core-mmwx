@@ -14,6 +14,7 @@ import (
 
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	xlog "github.com/xtls/xray-core/common/log"
@@ -327,6 +328,10 @@ func (s *session) close(err error) {
 
 	for _, st := range streams {
 		st.close(err)
+		// 会话已断,TCP 流的下行也发不出去了:Interrupt 叫醒读下行的 pumpDownlink,不等出站自己关。
+		if st.link != nil {
+			common.Interrupt(st.link.Reader)
+		}
 	}
 	if s.dieHook != nil {
 		s.dieHook()

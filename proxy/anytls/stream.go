@@ -169,25 +169,36 @@ func (st *stream) close(err error) {
 		st.up.abort()
 	}
 	if st.done == nil {
-		if st.link != nil {
-			common.Close(st.link.Reader)
-			common.Close(st.link.Writer)
-		}
+		st.closeLink()
 		return
 	}
 	st.doneOnce.Do(func() {
 		st.errMu.Lock()
 		st.err = err
 		st.errMu.Unlock()
-		if st.link != nil {
-			common.Close(st.link.Reader)
-			common.Close(st.link.Writer)
-		}
+		st.closeLink()
 		close(st.done)
 		if st.dieHook != nil {
 			st.dieHook()
 		}
 	})
+}
+
+// closeLink 关这条流的 link。pipe.Reader 没有 Close,common.Close(link.Reader) 是空操作,
+// 读下行的 pumpDownlink 只能等出站自己关下行 pipe;而 sniffing 改写了 UDP 目标时出站 link 被
+// EndpointOverrideReader/Writer 包着,出站的 Close 传不到 pipe 上,pumpDownlink 就永远挂着、
+// 连带整个会话(TLS 连接 + 缓冲)不放(#1962)。UDP 流结束即无下行可言,直接 Interrupt 下行
+// 把它叫醒;TCP 流仍只 Close:客户端 FIN 只是半关,下行还要接着收。
+func (st *stream) closeLink() {
+	if st.link == nil {
+		return
+	}
+	if st.isUDP {
+		common.Interrupt(st.link.Reader)
+	} else {
+		common.Close(st.link.Reader)
+	}
+	common.Close(st.link.Writer)
 }
 
 func (st *stream) result() error {
