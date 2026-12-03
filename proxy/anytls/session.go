@@ -14,6 +14,7 @@ import (
 
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	xlog "github.com/xtls/xray-core/common/log"
@@ -327,6 +328,10 @@ func (s *session) close(err error) {
 
 	for _, st := range streams {
 		st.close(err)
+		// 会话已断,TCP 流的下行也发不出去了:Interrupt 叫醒读下行的 pumpDownlink,不等出站自己关。
+		if st.link != nil {
+			common.Interrupt(st.link.Reader)
+		}
 	}
 	if s.dieHook != nil {
 		s.dieHook()
@@ -388,10 +393,12 @@ func (s *session) sendStreamData(sid uint32, data buf.MultiBuffer, packetIndex u
 			binary.BigEndian.PutUint16(p[5:7], uint16(chunk.Len()))
 			merge, _ := buf.MergeMulti(buf.MultiBuffer{b}, chunk)
 			s.writeMu.Lock()
-			if err := s.writePacketWithPadding(packetIndex, merge); err != nil {
+			err := s.writePacketWithPadding(packetIndex, merge)
+			// 出错也要解锁:从前持着 writeMu 直接返回,这个会话之后所有写都卡死,读写 goroutine 连同连接一起挂着
+			s.writeMu.Unlock()
+			if err != nil {
 				return err
 			}
-			s.writeMu.Unlock()
 		} else {
 			s.writeMu.Lock()
 			err := s.fw.writeMultiBuffer(cmdPSH, sid, chunk)

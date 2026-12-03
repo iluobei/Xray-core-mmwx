@@ -194,11 +194,10 @@ func (s *session) openStream(ctx context.Context, target net.Destination, link *
 
 	if target.Network == net.Network_UDP {
 		reqBuf := buf.New()
+		// 目标可能是 IP 也可能是域名:IP 要放进 Addr。从前一律塞进 Fqdn,IP 目标(DNS、没被嗅探成域名的 QUIC 等)
+		// 既不算 IP 也不是合法域名,序列化报 unsupported address,UDP 流开不起来。
 		err := uot.WriteRequest(reqBuf, uot.Request{
-			Destination: M.Socksaddr{
-				Fqdn: target.Address.String(),
-				Port: target.Port.Value(),
-			},
+			Destination: M.ParseSocksaddrHostPort(target.Address.String(), target.Port.Value()),
 		})
 		if err != nil {
 			reqBuf.Release()
