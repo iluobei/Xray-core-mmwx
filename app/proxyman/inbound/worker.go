@@ -349,8 +349,16 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 				}
 			}
 
+			// 转发链 UDP 透传:宿主查得到这条流的真实客户端时,入站来源用它(IP 上限、审计、日志按真实客户端算);
+			// 回包仍按 id.src 发给上一跳。
+			inSource := source
+			if source.Address.Family().IsIP() {
+				if a, ok := internet.ResolveUDPClientAddr(&net.UDPAddr{IP: source.Address.IP(), Port: int(source.Port)}, int(w.port)); ok {
+					inSource = net.UDPDestination(net.IPAddress(a.IP), net.Port(a.Port))
+				}
+			}
 			ctx = session.ContextWithInbound(ctx, &session.Inbound{
-				Source:  source,
+				Source:  inSource,
 				Local:   local, // Due to some limitations, in UDP connections, localIP is always equal to listen interface IP
 				Gateway: net.UDPDestination(w.address, w.port),
 				Tag:     w.tag,

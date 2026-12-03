@@ -39,6 +39,19 @@ type httpHandler struct {
 
 	auth bool
 	user *protocol.MemoryUser
+	// remote 认证通过时定下的客户端地址:转发链 UDP 透传查得到真实客户端就用它,否则是 QUIC 连接的对端
+	remote net.Addr
+}
+
+// clientAddr 这条 QUIC 连接的客户端地址(转发链 UDP 透传时是真实客户端,见 internet.ResolveUDPClientAddr)。
+func clientAddr(conn *quic.Conn) net.Addr {
+	ra := conn.RemoteAddr()
+	if la, ok := conn.LocalAddr().(*net.UDPAddr); ok && la != nil {
+		if a, ok := internet.ResolveUDPClientAddr(ra, la.Port); ok {
+			return a
+		}
+	}
+	return ra
 }
 
 func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
@@ -68,6 +81,7 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 		if user != nil || ok {
 			h.auth = true
 			h.user = user
+			h.remote = clientAddr(h.conn)
 
 			conn := h.conn
 			quicParams := h.quicParams
@@ -95,6 +109,7 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 					addConn:        h.addConn,
 					udpIdleTimeout: time.Duration(h.config.UdpIdleTimeout) * time.Second,
 					user:           h.user,
+					remote:         h.remote,
 				}
 				go udpSM.clean()
 				go udpSM.run()
@@ -128,10 +143,14 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 			return false, err
 		}
 
+		remote := h.remote
+		if remote == nil {
+			remote = h.conn.RemoteAddr()
+		}
 		h.addConn(&interConn{
 			stream: stream,
 			local:  h.conn.LocalAddr(),
-			remote: h.conn.RemoteAddr(),
+			remote: remote,
 
 			user: h.user,
 			lock: make(chan struct{}, 1),
