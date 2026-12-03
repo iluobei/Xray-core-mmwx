@@ -10,6 +10,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/fastdial"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -453,8 +454,7 @@ func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.S
 
 	var conn net.Conn
 	if err := retry.ExponentialBackoff(5, 100).On(func() error {
-		var dialer net.Dialer
-		conn, err = dialer.DialContext(ctx, fb.Type, fb.Dest)
+		conn, err = fastdial.DialContext(ctx, fb.Type, fb.Dest) // 超时 + 快速失败,见 common/fastdial
 		if err != nil {
 			return err
 		}

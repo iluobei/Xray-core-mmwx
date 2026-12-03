@@ -5,19 +5,19 @@ import (
 	"crypto/ecdh"
 	"crypto/mldsa"
 	"io"
-	"net"
 	"os"
 	"time"
 
 	"github.com/xtls/reality"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/fastdial"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
 func (c *Config) GetREALITYConfig() *reality.Config {
-	var dialer net.Dialer
 	config := &reality.Config{
-		DialContext: dialer.DialContext,
+		// 每条入站连接都会先拨一次 dest:加超时 + 快速失败,dest 不回应时不至于每秒几百个 SYN(见 common/fastdial)
+		DialContext: fastdial.DialContext,
 
 		Show: c.Show,
 		Type: c.Type,
