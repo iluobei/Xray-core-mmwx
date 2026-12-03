@@ -329,6 +329,17 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 	if !existing {
 		common.Must(w.checker.Start())
 
+		// 转发链 UDP 透传:宿主查得到这条流的真实客户端时,入站来源和连接的对端地址都用它
+		// (IP 上限、审计、访问日志按真实客户端算;有的协议读 Inbound.Source,有的读 conn.RemoteAddr())。
+		// 回包走 conn.output,仍按 id.src 发给上一跳。在起协程之前改,之后没人再写 conn.remote。
+		inSource := source
+		if source.Address.Family().IsIP() {
+			if a, ok := internet.ResolveUDPClientAddr(&net.UDPAddr{IP: source.Address.IP(), Port: int(source.Port)}, int(w.port)); ok {
+				inSource = net.UDPDestination(net.IPAddress(a.IP), net.Port(a.Port))
+				conn.remote = a
+			}
+		}
+
 		go func() {
 			ctx, cancel := context.WithCancel(w.ctx)
 			conn.cancel = cancel
@@ -350,7 +361,7 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 			}
 
 			ctx = session.ContextWithInbound(ctx, &session.Inbound{
-				Source:  source,
+				Source:  inSource,
 				Local:   local, // Due to some limitations, in UDP connections, localIP is always equal to listen interface IP
 				Gateway: net.UDPDestination(w.address, w.port),
 				Tag:     w.tag,

@@ -176,6 +176,15 @@ type udpSessionManager struct {
 	addConn        internet.ConnHandler
 	udpIdleTimeout time.Duration
 	user           *protocol.MemoryUser
+	// remote 服务端认证时定下的客户端地址(转发链 UDP 透传时是真实客户端);nil = 用 QUIC 连接的对端
+	remote net.Addr
+}
+
+func (m *udpSessionManager) remoteAddr() net.Addr {
+	if m.remote != nil {
+		return m.remote
+	}
+	return m.conn.RemoteAddr()
 }
 
 func (m *udpSessionManager) close(udpConn *InterConn) {
@@ -248,7 +257,7 @@ func (m *udpSessionManager) udp() (*InterConn, error) {
 
 	udpConn := &InterConn{
 		local:  m.conn.LocalAddr(),
-		remote: m.conn.RemoteAddr(),
+		remote: m.remoteAddr(),
 
 		id: m.next,
 		ch: make(chan []byte, udpMessageChanSize),
@@ -289,7 +298,7 @@ func (m *udpSessionManager) feed(id uint32, d []byte) {
 	if !ok {
 		udpConn = &InterConn{
 			local:  m.conn.LocalAddr(),
-			remote: m.conn.RemoteAddr(),
+			remote: m.remoteAddr(),
 
 			id:   id,
 			ch:   make(chan []byte, udpMessageChanSize),
