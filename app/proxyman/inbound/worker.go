@@ -109,11 +109,12 @@ func (w *tcpWorker) callback(conn stat.Connection) {
 		}
 	}
 	ctx = session.ContextWithInbound(ctx, &session.Inbound{
-		Source:  net.DestinationFromAddr(conn.RemoteAddr()),
-		Local:   net.DestinationFromAddr(conn.LocalAddr()),
-		Gateway: net.TCPDestination(w.address, w.port),
-		Tag:     w.tag,
-		Conn:    conn,
+		Source:    net.DestinationFromAddr(conn.RemoteAddr()),
+		Local:     net.DestinationFromAddr(conn.LocalAddr()),
+		Gateway:   net.TCPDestination(w.address, w.port),
+		DirectTCP: w.directTCPSocket(),
+		Tag:       w.tag,
+		Conn:      conn,
 	})
 
 	content := new(session.Content)
@@ -129,6 +130,24 @@ func (w *tcpWorker) callback(conn stat.Connection) {
 
 func (w *tcpWorker) Proxy() proxy.Inbound {
 	return w.proxy
+}
+
+func (w *tcpWorker) directTCPSocket() bool {
+	if w.port == 0 || w.recvOrigDest {
+		return false
+	}
+	if w.stream == nil {
+		return true
+	}
+	if w.stream.ProtocolName != "tcp" || w.stream.FinalMask != nil {
+		return false
+	}
+	if cfg, ok := w.stream.ProtocolSettings.(*tcp.Config); ok && cfg.GetAcceptProxyProtocol() {
+		return false
+	}
+	s := w.stream.SocketSettings
+	return s == nil || (!s.AcceptProxyProtocol && !s.TrustLoopbackProxyProtocol &&
+		len(s.TrustedProxyProtocolSources) == 0 && s.Tproxy == internet.SocketConfig_Off)
 }
 
 func (w *tcpWorker) Start() error {

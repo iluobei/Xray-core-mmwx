@@ -60,6 +60,13 @@ func EncodeRequestHeader(writer io.Writer, request *protocol.RequestHeader, requ
 	return nil
 }
 
+// InvalidUserError identifies a complete VLESS user ID that missed the validator.
+type InvalidUserError struct {
+	ID uuid.UUID
+}
+
+func (e *InvalidUserError) Error() string { return "invalid request user id: " + e.ID.String() }
+
 // DecodeRequestHeader decodes and returns (if successful) a RequestHeader from an input stream.
 func DecodeRequestHeader(isfb bool, first *buf.Buffer, reader io.Reader, validator vless.Validator) ([]byte, *protocol.RequestHeader, *Addons, bool, error) {
 	buffer := buf.StackNew()
@@ -92,8 +99,7 @@ func DecodeRequestHeader(isfb bool, first *buf.Buffer, reader io.Reader, validat
 		}
 
 		if request.User = validator.Get(id); request.User == nil {
-			u := uuid.UUID(id)
-			return nil, nil, nil, isfb, errors.New("invalid request user id: " + u.String())
+			return nil, nil, nil, isfb, &InvalidUserError{ID: uuid.UUID(id)}
 		}
 
 		if isfb {

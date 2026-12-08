@@ -41,6 +41,9 @@ type Inbound struct {
 	Local net.Destination
 	// Gateway address.
 	Gateway net.Destination
+	// DirectTCP indicates that Source and Local describe a native TCP listener
+	// without source address rewriting by a proxy transport or transparent socket.
+	DirectTCP bool
 	// Tag of the inbound proxy that handles the connection.
 	Tag string
 	// Name of the inbound proxy that handles the connection.

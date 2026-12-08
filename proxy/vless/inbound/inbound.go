@@ -266,6 +266,12 @@ func (*Handler) Network() []net.Network {
 	return []net.Network{net.Network_TCP, net.Network_UNIX}
 }
 
+// The embedded dispatcher can observe the result of the initial VLESS user
+// lookup without relying on access logs.
+type authenticationObserver interface {
+	ObserveVLESSAuthentication(ctx context.Context, id [16]byte, authenticated bool)
+}
+
 // Process implements proxy.Inbound.Process().
 func (h *Handler) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatch routing.Dispatcher) error {
 	iConn := stat.TryUnwrapStatsConn(connection)
@@ -307,6 +313,16 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		err = errors.New("fallback directly")
 	} else {
 		userSentID, request, requestAddons, isfb, err = encoding.DecodeRequestHeader(isfb, first, reader, h.validator)
+	}
+
+	// Process receives the mux dispatcher. Auth is observed by the real
+	// dispatcher before the connection can start any multiplexed streams.
+	if observer, ok := h.defaultDispatcher.(authenticationObserver); ok {
+		if err == nil {
+			observer.ObserveVLESSAuthentication(ctx, [16]byte(userSentID), true)
+		} else if rejected, ok := err.(*encoding.InvalidUserError); ok {
+			observer.ObserveVLESSAuthentication(ctx, [16]byte(rejected.ID), false)
+		}
 	}
 
 	if err != nil {
