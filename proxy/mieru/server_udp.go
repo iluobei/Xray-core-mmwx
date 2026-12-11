@@ -20,6 +20,13 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
+// udpConnBuffer 向 proxyman 要的每来源待读缓冲。UDP 传输下客户端按自己的发送窗口成批发段
+// (实测一批十几到上百个 1.4KB 的包),默认的 16KB 只装得下 12 个,其余在入站读到之前就被丢掉。
+const udpConnBuffer = 2 * 1024 * 1024
+
+// UDPConnBufferSize 见 app/proxyman/inbound 的 udpBufferSizer。
+func (s *Server) UDPConnBufferSize() int32 { return udpConnBuffer }
+
 // resolveUDPUser 用首包(nonce 末 4 字节 userTag + 3 timeSalt 试解)定位用户,返回派生 AEAD。
 func (s *Server) resolveUDPUser(firstPkt []byte) (*protocol.MemoryUser, cipher.AEAD, error) {
 	if len(firstPkt) < nonceLen {

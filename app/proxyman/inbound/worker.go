@@ -296,6 +296,25 @@ type udpWorker struct {
 	cone bool
 }
 
+// defaultUDPConnBuffer 每个 UDP「连接」(按来源地址)还没被入站读走的数据上限,超出的包直接丢。
+const defaultUDPConnBuffer = 16 * 1024
+
+// udpBufferSizer 入站可选实现:要一个比默认更大的待读缓冲。
+// 默认 16KB 只放得下十来个满载的包。自带可靠传输的协议(mieru 的 UDP 传输)对端一次会连发几十上百个段,
+// 入站协程还没被调度到,后面的就全被丢了,对端只能靠超时重传,上传速度掉到每秒几十 KB。
+type udpBufferSizer interface {
+	UDPConnBufferSize() int32
+}
+
+func udpConnBufferSize(p proxy.Inbound) int32 {
+	if s, ok := p.(udpBufferSizer); ok {
+		if n := s.UDPConnBufferSize(); n > defaultUDPConnBuffer {
+			return n
+		}
+	}
+	return defaultUDPConnBuffer
+}
+
 func (w *udpWorker) getConnection(id connID) (*udpConn, bool) {
 	w.Lock()
 	defer w.Unlock()
@@ -305,7 +324,7 @@ func (w *udpWorker) getConnection(id connID) (*udpConn, bool) {
 		return conn, true
 	}
 
-	pReader, pWriter := pipe.New(pipe.DiscardOverflow(), pipe.WithSizeLimit(16*1024))
+	pReader, pWriter := pipe.New(pipe.DiscardOverflow(), pipe.WithSizeLimit(udpConnBufferSize(w.proxy)))
 	conn := &udpConn{
 		reader: pReader,
 		writer: pWriter,
