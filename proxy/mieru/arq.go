@@ -12,6 +12,7 @@ package mieru
 import (
 	"crypto/cipher"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
@@ -25,6 +26,16 @@ const (
 	arqMaxRetry   = 12                     // 单段最大重传次数,超则放弃会话
 	udpMaxPayload = 1100                   // 每数据段 payload 上限(MTU1400 - nonce24 - meta32 - tag16 - tag16 - 余量)
 	arqSendWindow = 256                    // 我方发送窗口上限(受对端 window 再收紧)
+
+	// arqRecvQueue 每会话已排好序、等会话逻辑取走的段数上限(乱序缓存也按它封顶)。
+	// 收包循环是整条底层连接共用的,绝不能因为某一个会话取得慢而停下(否则同一客户端的其它会话
+	// 连确认都收不到,一起卡死 —— 与上游 issue #334 同一类问题):队列满了就不收这个段,
+	// 不推进确认水位,等对端重传。
+	arqRecvQueue = 1024
+	// arqWindow 队列宽裕时广告的接收窗口(与从前一致);积压过半后改报真实余量,让对端慢下来。
+	// 余量再少也不报到 arqMinWindow 以下:对端靠少量在途段的重传当探测,不依赖窗口更新包一定送达。
+	arqWindow    = 4096
+	arqMinWindow = 16
 )
 
 // unackedSeg 是一个已发送但未被确认的段(用于重传)。
@@ -58,6 +69,9 @@ type arqSession struct {
 	peerWin  uint16                 // 对端广告窗口
 	unacked  map[uint32]*unackedSeg // seq → 待确认段
 	sndCond  *sync.Cond             // 窗口有空位时唤醒发送方
+	sndKick  chan struct{}          // 有新的待确认段:叫醒空闲中的重传循环
+
+	winLow atomic.Bool // 上次广告的是收紧后的窗口;队列腾出来后要补发一次窗口更新
 }
 
 func newARQSession(id uint32, username string, aead cipher.AEAD, writePkt func([]byte) error) *arqSession {
@@ -68,9 +82,10 @@ func newARQSession(id uint32, username string, aead cipher.AEAD, writePkt func([
 		writePkt:  writePkt,
 		closed:    make(chan struct{}),
 		reorder:   make(map[uint32]*segment),
-		delivered: make(chan *segment, 64),
+		delivered: make(chan *segment, arqRecvQueue),
 		peerWin:   arqSendWindow,
 		unacked:   make(map[uint32]*unackedSeg),
+		sndKick:   make(chan struct{}, 1),
 	}
 	s.sndCond = sync.NewCond(&s.sndMu)
 	go s.retransmitLoop()
@@ -100,17 +115,25 @@ func (s *arqSession) recvInOrder(seg *segment) {
 		return
 	}
 	if seg.seq > s.rcvNext {
-		if _, ok := s.reorder[seg.seq]; !ok {
+		// 乱序缓存按接收队列封顶:超出窗口的远期段不收(否则乱发序号能把内存吃干)。
+		if _, ok := s.reorder[seg.seq]; !ok && seg.seq-s.rcvNext < arqRecvQueue && len(s.reorder) < arqRecvQueue {
 			s.reorder[seg.seq] = seg
 		}
 		s.rcvMu.Unlock()
 		s.sendAck() // 触发对端快速重传缺口
 		return
 	}
-	// seg.seq == rcvNext:有序交付,并连带已缓存的后续段。
-	var toDeliver []*segment
-	for {
-		toDeliver = append(toDeliver, seg)
+	// seg.seq == rcvNext:有序交付,并连带已缓存的后续段。只交付队列放得下的:放不下的不收、
+	// 不推进确认水位(当作没收到,对端会重传),收包循环不等会话逻辑。
+	// 入队在 rcvMu 里做,生产方被这把锁串行化,先看余量再非阻塞入队就不会失败。
+	for cap(s.delivered)-len(s.delivered) > 0 {
+		select {
+		case s.delivered <- seg:
+		default:
+			s.rcvMu.Unlock()
+			s.sendAck()
+			return
+		}
 		s.rcvNext++
 		next, ok := s.reorder[s.rcvNext]
 		if !ok {
@@ -119,16 +142,44 @@ func (s *arqSession) recvInOrder(seg *segment) {
 		delete(s.reorder, s.rcvNext)
 		seg = next
 	}
-	s.rcvMu.Unlock()
-
-	for _, d := range toDeliver {
-		select {
-		case s.delivered <- d:
-		case <-s.closed:
-			return
+	if seg.seq == s.rcvNext {
+		// 队列满了,这个(已从乱序缓存取出的)段没能交付:放回去,等腾出位置后由下一个到达的段带出,
+		// 或由对端重传。到达时队列就已经满的段同样先放进缓存(缓存也满了才丢)。
+		if len(s.reorder) < arqRecvQueue {
+			s.reorder[seg.seq] = seg
 		}
 	}
+	s.rcvMu.Unlock()
 	s.sendAck()
+}
+
+// afterConsume 会话逻辑每取走一个段后调用:先把乱序缓存里已经接得上的段补进队列,
+// 再在「之前报过收紧的窗口、现在队列已腾出一半」时补发一次窗口更新,对端不用等重传超时。
+func (s *arqSession) afterConsume() {
+	s.rcvMu.Lock()
+	moved := false
+	for cap(s.delivered)-len(s.delivered) > 0 {
+		next, ok := s.reorder[s.rcvNext]
+		if !ok {
+			break
+		}
+		select {
+		case s.delivered <- next:
+		default:
+			ok = false
+		}
+		if !ok {
+			break
+		}
+		delete(s.reorder, s.rcvNext)
+		s.rcvNext++
+		moved = true
+	}
+	roomy := len(s.delivered) <= cap(s.delivered)/2
+	s.rcvMu.Unlock()
+	if moved || (roomy && s.winLow.CompareAndSwap(true, false)) {
+		s.sendAck()
+	}
 }
 
 // applyAck 处理对端对我方发送段的累积确认:释放 seq < unackSeq 的待确认段,更新窗口。
@@ -183,6 +234,10 @@ func (s *arqSession) sendSegment(metaFactory func(seq, unackSeq uint32, window u
 	s.sndMu.Lock()
 	s.unacked[seq] = &unackedSeg{pkt: pkt, lastSent: time.Now()}
 	s.sndMu.Unlock()
+	select {
+	case s.sndKick <- struct{}{}:
+	default:
+	}
 	return s.writePkt(pkt)
 }
 
@@ -204,18 +259,50 @@ func (s *arqSession) sendAck() {
 	}
 }
 
-// rcvWindow 返回我方广告的接收窗口(简单固定;够大即可,避免拖慢下载)。
-func (s *arqSession) rcvWindow() uint16 { return 4096 }
+// rcvWindow 返回我方广告的接收窗口(单位:段)。队列宽裕时报固定的大窗口,不拖慢上传;
+// 积压过半后报真实余量(不低于 arqMinWindow),让对端慢下来而不是靠丢包重传。
+func (s *arqSession) rcvWindow() uint16 {
+	used := len(s.delivered)
+	if used <= cap(s.delivered)/2 {
+		return arqWindow
+	}
+	s.winLow.Store(true)
+	free := cap(s.delivered) - used
+	if free < arqMinWindow {
+		free = arqMinWindow
+	}
+	return uint16(free)
+}
 
 // retransmitLoop 周期性重传超过 RTO 未确认的段(指数退避封顶)。
+// 没有待确认段时不计时,睡到下一次发送再醒:空闲的会话(长连接挂着不传数据)不再每 100ms 空转一次,
+// 一条底层连接上挂几百个空闲会话时省下的唤醒很可观(上游 v3.38.0 修的也是 UDP 会话空闲时的 CPU 占用)。
 func (s *arqSession) retransmitLoop() {
-	ticker := time.NewTicker(arqRTO / 2)
-	defer ticker.Stop()
+	timer := time.NewTimer(arqRTO / 2)
+	defer timer.Stop()
 	for {
+		s.sndMu.Lock()
+		idle := len(s.unacked) == 0
+		s.sndMu.Unlock()
+		if idle {
+			select {
+			case <-s.closed:
+				return
+			case <-s.sndKick:
+			}
+			continue
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(arqRTO / 2)
 		select {
 		case <-s.closed:
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 		now := time.Now()
 		s.sndMu.Lock()

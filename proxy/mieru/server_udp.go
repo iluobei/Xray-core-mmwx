@@ -227,6 +227,7 @@ func (us *udpServerSession) consume() {
 		case <-us.arq.closed:
 			return
 		}
+		us.arq.afterConsume()
 		switch seg.protocolType {
 		case protoOpenSessionRequest:
 			if us.link == nil && !us.awaitingOpen {

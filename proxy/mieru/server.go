@@ -10,6 +10,7 @@ import (
 	crand "crypto/rand"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -37,6 +38,26 @@ type Server struct {
 
 	// replay 记认证通过的握手 nonce(TCP 首段 / UDP 开会话包),拒绝原样重放。
 	replay *replayFilter
+
+	// underlayIdle TCP 底层连接上没有任何活跃会话、也没有数据往来超过这么久就由服务端关掉。
+	// 0 = 取策略里的连接空闲超时(默认 300 秒)。只有测试会直接设它。
+	underlayIdle time.Duration
+}
+
+// defaultUnderlayIdle 策略没给连接空闲超时时用的值。
+const defaultUnderlayIdle = 300 * time.Second
+
+// underlayIdleTimeout 这位用户的 TCP 底层连接空闲多久回收。
+func (s *Server) underlayIdleTimeout(level uint32) time.Duration {
+	if s.underlayIdle > 0 {
+		return s.underlayIdle
+	}
+	if s.policyManager != nil {
+		if d := s.policyManager.ForLevel(level).Timeouts.ConnectionIdle; d > 0 {
+			return d
+		}
+	}
+	return defaultUnderlayIdle
 }
 
 // NewServer 从配置构建 mieru 入站。
@@ -162,11 +183,55 @@ func (s *Server) Process(ctx context.Context, network xnet.Network, conn stat.Co
 	}
 	defer closeAll()
 
+	// 空闲回收:客户端可以一直握着一条已经没有会话的底层连接(探测型客户端每次测延迟都可能新开一条),
+	// 从前服务端不管,连接的寿命完全由客户端决定,空连接越积越多。现在没有活跃会话、也没有任何段
+	// 往来超过空闲超时,就由服务端关掉(与上游 mita v3.39.0 起的行为一致);客户端下次用时自会重连。
+	var lastActive atomic.Int64
+	lastActive.Store(time.Now().UnixNano())
+	idle := s.underlayIdleTimeout(user.Level)
+	go func() {
+		tick := idle / 4
+		if tick > 15*time.Second {
+			tick = 15 * time.Second
+		}
+		if tick <= 0 {
+			tick = time.Millisecond
+		}
+		ticker := time.NewTicker(tick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			mu.Lock()
+			live := false
+			for _, ss := range sessions {
+				if !ss.closed.Load() {
+					live = true
+					break
+				}
+			}
+			mu.Unlock()
+			if live {
+				lastActive.Store(time.Now().UnixNano())
+				continue
+			}
+			if time.Since(time.Unix(0, lastActive.Load())) > idle {
+				errors.LogInfo(ctx, "mieru: closing idle underlay connection of ", username)
+				_ = conn.Close() // 读循环随之返回
+				return
+			}
+		}
+	}()
+
 	for {
 		seg, rerr := reader.read()
 		if rerr != nil {
 			return nil // 连接结束/客户端关闭
 		}
+		lastActive.Store(time.Now().UnixNano())
 		switch seg.protocolType {
 		case protoOpenSessionRequest:
 			opened, needMore := s.handleOpen(connCtx, base, user, username,
