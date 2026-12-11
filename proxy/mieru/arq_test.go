@@ -61,7 +61,7 @@ func TestARQApplyAckReleasesUnacked(t *testing.T) {
 	a.sndMu.Unlock()
 
 	// 对端确认到 seq 2(即 0,1 已收)
-	a.applyAck(2, 4096)
+	a.applyAck(2, 4096, true)
 	a.sndMu.Lock()
 	_, has0 := a.unacked[0]
 	_, has1 := a.unacked[1]

@@ -139,7 +139,7 @@ func TestARQRetransmitLoopWakesAfterIdle(t *testing.T) {
 	a := newARQSession(1, "u", aead, func([]byte) error { writes.Add(1); return nil })
 	defer a.close()
 
-	time.Sleep(3 * arqRTO) // 什么都没发:循环应一直睡着
+	time.Sleep(2 * arqInitRTO) // 什么都没发:循环应一直睡着
 	if n := writes.Load(); n != 0 {
 		t.Fatalf("空闲时不该发任何包,发了 %d 个", n)
 	}
@@ -159,8 +159,8 @@ func TestARQRetransmitLoopWakesAfterIdle(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// 确认掉 → 再次空闲 → 再发一个,仍然会重传
-	a.applyAck(1, arqWindow)
-	time.Sleep(2 * arqRTO)
+	a.applyAck(1, arqWindow, true)
+	time.Sleep(arqInitRTO)
 	base := writes.Load()
 	send()
 	for deadline = time.Now().Add(3 * time.Second); writes.Load() < base+2; time.Sleep(20 * time.Millisecond) {

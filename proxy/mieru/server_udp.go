@@ -395,6 +395,7 @@ func (us *udpServerSession) shutdown() {
 	us.closeOnce.Do(func() {
 		us.cancel()
 		us.arq.close()
+		errors.LogDebug(us.ctx, "mieru: UDP session ", us.id, " closed: ", us.arq.stats())
 		if us.link != nil {
 			common.Interrupt(us.link.Reader)
 			common.Interrupt(us.link.Writer)
