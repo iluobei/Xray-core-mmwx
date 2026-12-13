@@ -24,6 +24,9 @@ import (
 // (实测一批十几到上百个 1.4KB 的包),默认的 16KB 只装得下 12 个,其余在入站读到之前就被丢掉。
 const udpConnBuffer = 2 * 1024 * 1024
 
+// udpCloseDrainMax 落地关闭后最多等这么久让客户端确认完剩下的段(会话自己的重传放弃得更早时以那个为准)。
+const udpCloseDrainMax = 60 * time.Second
+
 // UDPConnBufferSize 见 app/proxyman/inbound 的 udpBufferSizer。
 func (s *Server) UDPConnBufferSize() int32 { return udpConnBuffer }
 
@@ -260,6 +263,10 @@ func (us *udpServerSession) consume() {
 			_ = us.sendSession(protoCloseSessionResponse)
 			us.shutdown()
 			return
+		case protoCloseSessionResponse:
+			// 客户端按序处理到了我们的关闭请求(排在全部数据之后),数据都收齐了。
+			us.shutdown()
+			return
 		}
 	}
 }
@@ -385,9 +392,14 @@ func (us *udpServerSession) sendData(payload []byte) error {
 	}, payload)
 }
 
-// notifyClose 落地关闭时通知客户端关闭会话。
+// notifyClose 落地关闭时通知客户端关闭会话。落地关了不等于客户端都收到了:路上丢掉的段还要靠重传补。
+// 先等发出去的数据全部被确认再发关闭请求 —— mihomo 收到关闭请求就当场关会话,不管前面还有没补上的缺口,
+// 乱序缓存里的数据一起丢掉;再等关闭请求本身被确认(丢了要重发,不然客户端那边的会话一直挂着)。
+// 从前发完关闭请求当场就拆,有丢包的线路上下载少最后一截(落地 Connection: close 时 10MB 只收到 8.3MB)。
 func (us *udpServerSession) notifyClose() {
-	_ = us.sendSession(protoCloseSessionRequest)
+	if us.arq.waitDrained(us.ctx, udpCloseDrainMax) && us.sendSession(protoCloseSessionRequest) == nil {
+		us.arq.waitDrained(us.ctx, udpCloseDrainMax)
+	}
 	us.shutdown()
 }
 

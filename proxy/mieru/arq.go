@@ -41,6 +41,7 @@
 package mieru
 
 import (
+	"context"
 	"crypto/cipher"
 	"fmt"
 	"sort"
@@ -796,6 +797,31 @@ func (s *arqSession) retransmitLoop() {
 		}
 		for _, pkt := range resend {
 			_ = s.writePkt(pkt)
+		}
+	}
+}
+
+// waitDrained 等发出去的段全部被确认;会话关了、ctx 结束或过了 max 就不等了。返回是否全部确认。
+func (s *arqSession) waitDrained(ctx context.Context, max time.Duration) bool {
+	deadline := time.Now().Add(max)
+	tick := time.NewTicker(arqTick)
+	defer tick.Stop()
+	for {
+		s.sndMu.Lock()
+		done := len(s.unacked) == 0
+		s.sndMu.Unlock()
+		if done {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-s.closed:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
 		}
 	}
 }
