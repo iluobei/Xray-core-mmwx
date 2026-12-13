@@ -8,6 +8,7 @@ package mieru
 
 import (
 	"encoding/binary"
+	"time"
 
 	"github.com/xtls/xray-core/common/errors"
 )
@@ -44,7 +45,7 @@ func (m sessionMeta) encode() []byte {
 	b := make([]byte, metadataLen)
 	b[0] = m.protocolType
 	// b[1] unused
-	binary.BigEndian.PutUint32(b[2:6], m.timestamp)
+	binary.BigEndian.PutUint32(b[2:6], stampMinutes(m.timestamp))
 	binary.BigEndian.PutUint32(b[6:10], m.sessionID)
 	binary.BigEndian.PutUint32(b[10:14], m.seq)
 	b[14] = m.statusCode
@@ -93,7 +94,7 @@ func (m dataMeta) encode() []byte {
 	b := make([]byte, metadataLen)
 	b[0] = m.protocolType
 	// b[1] unused
-	binary.BigEndian.PutUint32(b[2:6], m.timestamp)
+	binary.BigEndian.PutUint32(b[2:6], stampMinutes(m.timestamp))
 	binary.BigEndian.PutUint32(b[6:10], m.sessionID)
 	binary.BigEndian.PutUint32(b[10:14], m.seq)
 	binary.BigEndian.PutUint32(b[14:18], m.unackSeq)
@@ -172,3 +173,11 @@ func isSessionMeta(t uint8) bool {
 	return t >= protoOpenSessionRequest && t <= protoCloseSessionResponse
 }
 func isDataMeta(t uint8) bool { return t >= protoDataClientToServer && t <= protoAckServerToClient }
+
+// stampMinutes 发出去的段要带当前分钟数:按协议对端可以丢弃时间戳差超过 1 分钟的段(MeowX iOS 就这么做)。
+func stampMinutes(ts uint32) uint32 {
+	if ts != 0 {
+		return ts
+	}
+	return uint32(time.Now().Unix() / 60)
+}
