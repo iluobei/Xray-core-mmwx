@@ -84,10 +84,10 @@ func TestARQFullQueueNeverBlocksReceiver(t *testing.T) {
 func TestARQReorderBufferBounded(t *testing.T) {
 	a := newTestARQ(t)
 	defer a.close()
-	a.onSegment(dataSeg(arqRecvQueue+10, "far"))
+	a.onSegment(dataSeg(arqWindow+10, "far"))
 	a.onSegment(dataSeg(3, "near"))
 	a.rcvMu.Lock()
-	_, far := a.reorder[arqRecvQueue+10]
+	_, far := a.reorder[arqWindow+10]
 	_, near := a.reorder[3]
 	a.rcvMu.Unlock()
 	if far || !near {

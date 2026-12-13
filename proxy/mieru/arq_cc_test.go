@@ -2,6 +2,8 @@ package mieru
 
 import (
 	"math/rand"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,7 +32,18 @@ type simLink struct {
 	mu    sync.Mutex
 	rng   *rand.Rand
 	q     chan simPkt
+	// 瓶颈(可选,simBottleneckPPS > 0 时):每秒最多送出这么多个包,排队超过 simQueuePkts 个就尾丢 ——
+	// 浅队列的真实线路上,成批突发会被成串丢掉。
+	pps      float64
+	queue    int
+	nextFree time.Time
 }
+
+// 模拟链路的瓶颈设置(0 = 不限速)。只在不并行的测试里改。
+var (
+	simBottleneckPPS float64
+	simQueuePkts     int
+)
 
 type simPkt struct {
 	due time.Time
@@ -38,7 +51,7 @@ type simPkt struct {
 }
 
 func newSimLink(delay time.Duration, loss float64, seed int64, to func([]byte), done <-chan struct{}) *simLink {
-	l := &simLink{delay: delay, loss: loss, rng: rand.New(rand.NewSource(seed)), q: make(chan simPkt, 1<<16)}
+	l := &simLink{delay: delay, loss: loss, rng: rand.New(rand.NewSource(seed)), q: make(chan simPkt, 1<<16), pps: simBottleneckPPS, queue: simQueuePkts}
 	go func() {
 		for {
 			select {
@@ -56,14 +69,28 @@ func newSimLink(delay time.Duration, loss float64, seed int64, to func([]byte), 
 }
 
 func (l *simLink) send(pkt []byte) {
+	now := time.Now()
+	due := now.Add(l.delay)
 	l.mu.Lock()
 	drop := l.loss > 0 && l.rng.Float64() < l.loss
+	if !drop && l.pps > 0 {
+		gap := time.Duration(float64(time.Second) / l.pps)
+		if l.nextFree.Before(now) {
+			l.nextFree = now
+		}
+		if l.nextFree.Sub(now) > time.Duration(l.queue)*gap {
+			drop = true // 队列满,尾丢
+		} else {
+			l.nextFree = l.nextFree.Add(gap)
+			due = l.nextFree.Add(l.delay)
+		}
+	}
 	l.mu.Unlock()
 	if drop {
 		return
 	}
 	select {
-	case l.q <- simPkt{due: time.Now().Add(l.delay), pkt: append([]byte(nil), pkt...)}:
+	case l.q <- simPkt{due: due, pkt: append([]byte(nil), pkt...)}:
 	default: // 队列爆了当丢包
 	}
 }
@@ -84,6 +111,7 @@ type batchAckPeer struct {
 	rcvNext uint32
 	ooo     map[uint32]bool
 	dirty   bool
+	shrink  bool // 广告的窗口 = 4096 - 存着的乱序段数(官方客户端的实际行为);false = 恒 4096
 }
 
 func (p *batchAckPeer) onData(seq uint32) {
@@ -102,8 +130,19 @@ func (p *batchAckPeer) onData(seq uint32) {
 	}
 }
 
-// runARQTransferBatchAck 同 runARQTransfer,但接收端换成 batchAckPeer。
+// runARQTransferBatchAck 同 runARQTransfer,但接收端换成 batchAckPeer(窗口恒 4096)。
 func runARQTransferBatchAck(t *testing.T, n int, oneWay time.Duration, loss float64, timeout time.Duration) simResult {
+	t.Helper()
+	return runARQTransferBatch(t, n, oneWay, loss, timeout, false)
+}
+
+// runARQTransferOfficialAck 接收端按官方客户端的方式回确认:成批回,窗口随存着的乱序段数缩小。
+func runARQTransferOfficialAck(t *testing.T, n int, oneWay time.Duration, loss float64, timeout time.Duration) simResult {
+	t.Helper()
+	return runARQTransferBatch(t, n, oneWay, loss, timeout, true)
+}
+
+func runARQTransferBatch(t *testing.T, n int, oneWay time.Duration, loss float64, timeout time.Duration, shrink bool) simResult {
 	t.Helper()
 	key, _ := deriveKey(hashPassword("u", "p"), timeSalt(roundedUnixTime(1700000000)))
 	aead, _ := newAEAD(key)
@@ -111,7 +150,7 @@ func runARQTransferBatchAck(t *testing.T, n int, oneWay time.Duration, loss floa
 	defer close(done)
 	var a *arqSession
 	var dataSent atomic.Int64
-	peer := &batchAckPeer{ooo: map[uint32]bool{}}
+	peer := &batchAckPeer{ooo: map[uint32]bool{}, shrink: shrink}
 	toB := newSimLink(oneWay, loss, 7, func(p []byte) {
 		if seg, err := decodeUDPSegment(p, aead); err == nil && seg.protocolType == protoDataServerToClient {
 			peer.onData(seg.seq)
@@ -139,12 +178,16 @@ func runARQTransferBatchAck(t *testing.T, n int, oneWay time.Duration, loss floa
 			}
 			peer.mu.Lock()
 			dirty, next := peer.dirty, peer.rcvNext
+			win := uint16(4096)
+			if peer.shrink {
+				win -= uint16(len(peer.ooo))
+			}
 			peer.dirty = false
 			peer.mu.Unlock()
 			if !dirty {
 				continue
 			}
-			meta := dataMeta{protocolType: protoAckClientToServer, sessionID: 1, unackSeq: next, window: 4096}.encode()
+			meta := dataMeta{protocolType: protoAckClientToServer, sessionID: 1, unackSeq: next, window: win}.encode()
 			if pkt, err := encodeUDPSegment(meta, nil, aead, "u"); err == nil {
 				toA.send(pkt)
 			}
@@ -258,6 +301,7 @@ var simReceivers = []struct {
 }{
 	{"逐段确认", runARQTransfer},
 	{"成批确认", runARQTransferBatchAck},
+	{"官方客户端", runARQTransferOfficialAck},
 }
 
 // 往返 300ms、不丢包:一个段都不该重传(从前超时固定 200ms,每个段都会被多发一遍),
@@ -428,23 +472,28 @@ func TestARQScenarios(t *testing.T) {
 		n      int
 		oneWay time.Duration
 		loss   float64
+		pps    float64
+		queue  int
 	}{
-		{"300ms/0%", 6000, 150 * time.Millisecond, 0},
-		{"150ms/0%", 6000, 75 * time.Millisecond, 0},
-		{"150ms/0.2%", 6000, 75 * time.Millisecond, 0.002},
-		{"150ms/1%", 6000, 75 * time.Millisecond, 0.01},
-		{"50ms/0.5%", 6000, 25 * time.Millisecond, 0.005},
-		{"50ms/2%", 6000, 25 * time.Millisecond, 0.02},
-		{"40ms/10%", 800, 20 * time.Millisecond, 0.10},
+		{"160ms/0.5%/瓶颈1500包每秒队列64", 6000, 80 * time.Millisecond, 0.005, 1500, 64},
+		{"160ms/0%/瓶颈1500包每秒队列64", 6000, 80 * time.Millisecond, 0, 1500, 64},
+		{"300ms/0%", 6000, 150 * time.Millisecond, 0, 0, 0},
+		{"150ms/0%", 6000, 75 * time.Millisecond, 0, 0, 0},
+		{"150ms/0.2%", 6000, 75 * time.Millisecond, 0.002, 0, 0},
+		{"150ms/1%", 6000, 75 * time.Millisecond, 0.01, 0, 0},
+		{"50ms/0.5%", 6000, 25 * time.Millisecond, 0.005, 0, 0},
+		{"50ms/2%", 6000, 25 * time.Millisecond, 0.02, 0, 0},
+		{"40ms/10%", 800, 20 * time.Millisecond, 0.10, 0, 0},
 	} {
-		for _, mode := range []string{"逐段确认", "成批确认"} {
-			run := runARQTransfer
-			if mode == "成批确认" {
-				run = runARQTransferBatchAck
-			}
-			res := run(t, c.n, c.oneWay, c.loss, 120*time.Second)
-			t.Logf("%-11s %s 交付 %d/%d 用时 %6.2fs 多发 %5d (%.0f%%)", c.name, mode, res.delivered, c.n, res.elapsed.Seconds(), res.dataSent-int64(c.n), float64(res.dataSent-int64(c.n))*100/float64(c.n))
+		if f := os.Getenv("MIERU_SIM"); f != "" && !strings.Contains(c.name, f) {
+			continue
 		}
+		simBottleneckPPS, simQueuePkts = c.pps, c.queue
+		for _, rc := range simReceivers {
+			res := rc.run(t, c.n, c.oneWay, c.loss, 120*time.Second)
+			t.Logf("%-11s %s 交付 %d/%d 用时 %6.2fs 多发 %5d (%.0f%%)", c.name, rc.name, res.delivered, c.n, res.elapsed.Seconds(), res.dataSent-int64(c.n), float64(res.dataSent-int64(c.n))*100/float64(c.n))
+		}
+		simBottleneckPPS, simQueuePkts = 0, 0
 	}
 }
 
@@ -573,5 +622,110 @@ func TestARQKeepsSendingDuringRecovery(t *testing.T) {
 	a.sndNext = 256 * arqFlightMult
 	if a.canSend(now.Add(150 * time.Millisecond)) {
 		t.Fatalf("在途攒到 %d 个窗口后不能再发新段", arqFlightMult)
+	}
+}
+
+// 浅队列瓶颈(每秒 1500 包、排队 64 个就尾丢)+ 0.5% 随机丢包、往返 160ms:匀速发送、按对端窗口看出的
+// 乱序段数只补真缺的那个,要比从前(整窗突发 + 卡住就把超时的段全部重发)快一倍以上、多发少得多。
+// 从前在这条模拟链路上:13~23 秒,多发 120%~190%;现在 5~6 秒,多发 20%~35%。
+func TestARQShallowQueuePath(t *testing.T) {
+	simBottleneckPPS, simQueuePkts = 1500, 64
+	defer func() { simBottleneckPPS, simQueuePkts = 0, 0 }()
+	const n = 6000
+	for _, rc := range simReceivers {
+		t.Run(rc.name, func(t *testing.T) {
+			res := rc.run(t, n, 80*time.Millisecond, 0.005, 60*time.Second)
+			if res.delivered != n || !res.inOrder {
+				t.Fatalf("交付 %d/%d,有序=%v,耗时 %v", res.delivered, n, res.inOrder, res.elapsed)
+			}
+			if res.elapsed > 10*time.Second {
+				t.Fatalf("浅队列线路 6000 段用了 %v(从前 13~23 秒,现在应在 5~6 秒)", res.elapsed)
+			}
+			if ratio := float64(res.dataSent-n) / n; ratio > 0.7 {
+				t.Fatalf("浅队列线路多发了 %.0f%%(从前 120%%~190%%,现在应在 20%%~35%%)", ratio*100)
+			}
+			t.Logf("浅队列 + 0.5%% 丢包:%d 段用时 %v,多发 %d 段", n, res.elapsed, res.dataSent-n)
+		})
+	}
+}
+
+// 对端窗口随乱序段数缩小时:看得出它已经存下缺口后面 3 个以上的段,最老的段就是丢了,当场补
+// (不用等它发出满一个往返);窗口不变的对端仍按老规则等。
+func TestARQPeerBufferedRevealsLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		windows []uint16
+		want    int32
+	}{
+		{"窗口缩小 4 段", []uint16{4096, 4092}, 1},
+		{"窗口缩小 2 段", []uint16{4096, 4094}, 0},
+		{"窗口不变", []uint16{4096, 4096}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, writes := newCountingARQ()
+			defer a.close()
+			now := time.Now()
+			a.sndMu.Lock()
+			for i := 0; i < 20; i++ {
+				a.observeRTT(200 * time.Millisecond)
+			}
+			a.sndNext = 10
+			for i := uint32(0); i < 10; i++ {
+				a.unacked[i] = &unackedSeg{pkt: []byte{byte(i)}, lastSent: now.Add(-150 * time.Millisecond)}
+			}
+			a.sndMu.Unlock()
+			for _, w := range tc.windows {
+				a.applyAck(0, w, true)
+			}
+			if got := writes.Load(); got != tc.want {
+				t.Fatalf("重发了 %d 次,期望 %d 次", got, tc.want)
+			}
+		})
+	}
+}
+
+// 对端窗口看得出存下了多少乱序段时,它们不算「还在路上」:缺口在补的时候新数据照常按拥塞窗口发。
+func TestARQPipeExcludesPeerBuffered(t *testing.T) {
+	a := newTestARQ(t)
+	defer a.close()
+	now := time.Now()
+	a.sndMu.Lock()
+	defer a.sndMu.Unlock()
+	a.cwnd = 256
+	a.maxPeerWin, a.peerShrinks = 4096, true
+	a.sndNext = 600 // 待确认 600 段,超过拥塞窗口
+	a.peerWin = 4096
+	if a.canSend(now) {
+		t.Fatal("对端没存乱序段时,待确认超过拥塞窗口不能再发")
+	}
+	a.peerWin = 4096 - 400 // 对端存下了缺口后面的 400 段:真正在路上的约 200 段
+	if !a.canSend(now) {
+		t.Fatal("对端已存下的段不该算在途,应能继续发")
+	}
+	a.sndNext = uint32(a.flightLimit())
+	if a.canSend(now) {
+		t.Fatal("待确认攒到上限后不能再发")
+	}
+}
+
+// 匀速发送:间隔 = 往返时间 ÷ (拥塞窗口 × 增益),额度最多攒 arqPaceBurst 个段。
+func TestARQPacing(t *testing.T) {
+	a := newTestARQ(t)
+	defer a.close()
+	a.sndMu.Lock()
+	defer a.sndMu.Unlock()
+	if a.paceInterval() != 0 {
+		t.Fatal("没有往返时间样本时不限速")
+	}
+	a.srtt, a.cwnd, a.ssthresh = 200*time.Millisecond, 100, 50 // 已过慢启动:增益 1.25
+	if iv := a.paceInterval(); iv != 1600*time.Microsecond {
+		t.Fatalf("间隔 = %v, want 1.6ms", iv)
+	}
+	now := time.Now()
+	for i := 0; i < arqPaceBurst+3; i++ {
+		a.notePaced(now)
+	}
+	if d := a.paceNext.Sub(now); d != 3*1600*time.Microsecond {
+		t.Fatalf("连发 %d 个之后要等 %v, want %v(只攒 %d 个的额度)", arqPaceBurst+3, d, 3*1600*time.Microsecond, arqPaceBurst)
 	}
 }
