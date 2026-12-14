@@ -36,10 +36,12 @@ func init() {
 
 // Server is an inbound connection handler that handles messages in trojan protocol.
 type Server struct {
-	policyManager policy.Manager
-	validator     *Validator
-	fallbacks     map[string]map[string]map[string]*Fallback // or nil
-	cone          bool
+	sharedHTTP     func(net.Conn, []byte)
+	replayedPrefix bool
+	policyManager  policy.Manager
+	validator      *Validator
+	fallbacks      map[string]map[string]map[string]*Fallback // or nil
+	cone           bool
 }
 
 // NewServer creates a new trojan inbound handler.
@@ -58,9 +60,10 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 
 	v := core.MustFromContext(ctx)
 	server := &Server{
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
-		validator:     validator,
-		cone:          ctx.Value("cone").(bool),
+		replayedPrefix: config.ReplayedPrefix,
+		policyManager:  v.GetFeature(policy.ManagerType()).(policy.Manager),
+		validator:      validator,
+		cone:           ctx.Value("cone").(bool),
 	}
 
 	if config.Fallbacks != nil {
@@ -146,6 +149,46 @@ func (s *Server) Network() []net.Network {
 	return []net.Network{net.Network_TCP, net.Network_UNIX}
 }
 
+// TCP can split the authentication header anywhere, including between the
+// replayed prefix from an upstream fallback and the rest of the request.
+// Keep the handshake deadline and stop as soon as this cannot be Trojan so
+// HTTP and other short requests can be handed off without waiting for 58 bytes.
+func (s *Server) readFirstRequest(r io.Reader, first *buf.Buffer) (int64, error) {
+	if !s.replayedPrefix {
+		return first.ReadFrom(r)
+	}
+	for {
+		n, err := first.ReadFrom(r)
+		size := int64(first.Len())
+		if err != nil {
+			return size, err
+		}
+		if n == 0 {
+			return size, io.ErrNoProgress
+		}
+		if size >= 58 {
+			return size, nil
+		}
+		for i, b := range first.Bytes() {
+			if i == 56 && b == '\r' {
+				continue
+			}
+			if i == 56 || !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') {
+				return size, nil
+			}
+		}
+	}
+}
+
+// SetSharedHTTPFallback is installed once before the listener starts.
+func (s *Server) SetSharedHTTPFallback(serve func(net.Conn, []byte)) bool {
+	if !s.replayedPrefix || s.fallbacks != nil {
+		return false
+	}
+	s.sharedHTTP = serve
+	return true
+}
+
 // Process implements proxy.Inbound.Process().
 func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
 	iConn := stat.TryUnwrapStatsConn(conn)
@@ -157,9 +200,16 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 
 	first := buf.FromBytes(make([]byte, buf.Size))
 	first.Clear()
-	firstLen, err := first.ReadFrom(conn)
+	firstLen, err := s.readFirstRequest(conn, first)
 	if err != nil {
-		return errors.New("failed to read first request").Base(err)
+		if s.sharedHTTP != nil && firstLen > 0 {
+			s.sharedHTTP(conn, first.Bytes())
+			return nil
+		}
+		// Forward a final short prefix through a managed chain on half-close.
+		if !s.replayedPrefix || s.fallbacks == nil || firstLen == 0 || err != io.EOF {
+			return errors.New("failed to read first request").Base(err)
+		}
 	}
 	errors.LogInfo(ctx, "firstLen = ", firstLen)
 
@@ -204,6 +254,10 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	if isfb && shouldFallback {
 		return s.fallback(ctx, err, sessionPolicy, conn, iConn, napfb, first, firstLen, bufferedReader)
 	} else if shouldFallback {
+		if s.sharedHTTP != nil {
+			s.sharedHTTP(conn, first.Bytes())
+			return nil
+		}
 		return errors.New("invalid protocol or invalid user")
 	}
 
@@ -525,6 +579,11 @@ func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.S
 		}
 		if err := buf.Copy(reader, serverWriter, buf.UpdateActivity(timer)); err != nil {
 			return errors.New("failed to fallback request payload").Base(err)
+		}
+		if s.replayedPrefix {
+			if half, ok := conn.(interface{ CloseWrite() error }); ok {
+				_ = half.CloseWrite()
+			}
 		}
 		return nil
 	}

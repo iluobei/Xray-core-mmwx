@@ -20,6 +20,7 @@ import (
 )
 
 type Server struct {
+	sharedHTTP    func(xnet.Conn, []byte)
 	policyManager policy.Manager
 	users         map[[32]byte]*protocol.MemoryUser
 	usersByEmail  map[string]*protocol.MemoryUser
@@ -55,6 +56,20 @@ func (s *Server) Network() []xnet.Network {
 	return []xnet.Network{xnet.Network_TCP, xnet.Network_UNIX}
 }
 
+// HasAnyTLSUser lets the local shared listener distinguish an active AnyTLS
+// binary header from an HTTP method. Authentication still happens in Process.
+func (s *Server) HasAnyTLSUser(sum [32]byte) bool {
+	s.userMu.RLock()
+	defer s.userMu.RUnlock()
+	return s.users[sum] != nil
+}
+
+// SetSharedHTTPFallback is installed once before the listener starts.
+func (s *Server) SetSharedHTTPFallback(serve func(xnet.Conn, []byte)) bool {
+	s.sharedHTTP = serve
+	return true
+}
+
 func (s *Server) Process(ctx context.Context, network xnet.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
 	sessPol := s.policyManager.ForLevel(0)
 	_ = conn.SetReadDeadline(time.Now().Add(sessPol.Timeouts.Handshake))
@@ -73,7 +88,11 @@ func (s *Server) Process(ctx context.Context, network xnet.Network, conn stat.Co
 
 	// auth header: 32B sha256(password) + 2B padlen
 	var h [34]byte
-	if _, err := io.ReadFull(sess.br, h[:]); err != nil {
+	if n, err := io.ReadFull(sess.br, h[:]); err != nil {
+		if s.sharedHTTP != nil && n > 0 {
+			s.sharedHTTP(conn, h[:n])
+			return nil
+		}
 		return errors.New("anytls: read auth").Base(err)
 	}
 
@@ -83,6 +102,15 @@ func (s *Server) Process(ctx context.Context, network xnet.Network, conn stat.Co
 	user := s.users[sum]
 	s.userMu.RUnlock()
 	if user == nil {
+		if s.sharedHTTP != nil {
+			// The buffered reader may already hold the rest of the request.
+			prefix := make([]byte, len(h)+int(sess.br.BufferedBytes()))
+			copy(prefix, h[:])
+			sess.br.Buffer.Copy(prefix[len(h):])
+			buf.ReleaseMulti(sess.br.Buffer)
+			s.sharedHTTP(conn, prefix)
+			return nil
+		}
 		return errors.New("anytls: invalid user")
 	}
 

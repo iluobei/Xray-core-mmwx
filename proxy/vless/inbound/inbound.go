@@ -73,6 +73,8 @@ func init() {
 
 // Handler is an inbound connection handler that handles messages in VLess protocol.
 type Handler struct {
+	sharedHTTP             func(net.Conn, []byte)
+	replayedPrefix         bool
 	inboundHandlerManager  feature_inbound.Manager
 	policyManager          policy.Manager
 	stats                  stats.Manager
@@ -90,6 +92,7 @@ type Handler struct {
 func New(ctx context.Context, config *Config, dc dns.Client, validator vless.Validator) (*Handler, error) {
 	v := core.MustFromContext(ctx)
 	handler := &Handler{
+		replayedPrefix:         config.ReplayedPrefix,
 		inboundHandlerManager:  v.GetFeature(feature_inbound.ManagerType()).(feature_inbound.Manager),
 		policyManager:          v.GetFeature(policy.ManagerType()).(policy.Manager),
 		stats:                  v.GetFeature(stats.ManagerType()).(stats.Manager),
@@ -272,6 +275,16 @@ type authenticationObserver interface {
 	ObserveVLESSAuthentication(ctx context.Context, id [16]byte, authenticated bool)
 }
 
+// SetSharedHTTPFallback is called before Start, only for a terminal local
+// member. An explicit fallback always retains its normal behavior.
+func (h *Handler) SetSharedHTTPFallback(serve func(net.Conn, []byte)) bool {
+	if !h.replayedPrefix || h.fallbacks != nil {
+		return false
+	}
+	h.sharedHTTP = serve
+	return true
+}
+
 // Process implements proxy.Inbound.Process().
 func (h *Handler) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatch routing.Dispatcher) error {
 	iConn := stat.TryUnwrapStatsConn(connection)
@@ -307,8 +320,26 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	var err error
 
 	napfb := h.fallbacks
-	isfb := napfb != nil
+	isfb := napfb != nil || h.sharedHTTP != nil
 
+	// A fallback relay may replay a partial VLESS header before forwarding
+	// the rest. Only wait on a possible version 0 request, under the original
+	// handshake deadline. Leave the entire prefix intact for unknown users.
+	if h.replayedPrefix && isfb && firstLen > 0 && firstLen < 18 && first.Byte(0) == 0 {
+		n, readErr := first.ReadFullFrom(connection, int32(18-firstLen))
+		firstLen += n
+		if readErr != nil && firstLen < 18 {
+			if h.sharedHTTP != nil {
+				h.sharedHTTP(connection, first.Bytes())
+				return nil
+			}
+			// A half-close ends the request, not the response. An intermediate
+			// member must still pass the partial prefix to the next listener.
+			if readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+				return readErr
+			}
+		}
+	}
 	if isfb && firstLen < 18 {
 		err = errors.New("fallback directly")
 	} else {
@@ -326,6 +357,11 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	}
 
 	if err != nil {
+		if isfb && h.sharedHTTP != nil {
+			// DecodeRequestHeader clears isfb once a user has authenticated.
+			h.sharedHTTP(connection, first.Bytes())
+			return nil
+		}
 		if isfb {
 			if err := connection.SetReadDeadline(time.Time{}); err != nil {
 				errors.LogWarningInner(ctx, err, "unable to set back read deadline")
@@ -504,6 +540,11 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 				}
 				if err := buf.Copy(reader, serverWriter, buf.UpdateActivity(timer)); err != nil {
 					return errors.New("failed to fallback request payload").Base(err)
+				}
+				if h.replayedPrefix {
+					if half, ok := conn.(interface{ CloseWrite() error }); ok {
+						_ = half.CloseWrite()
+					}
 				}
 				return nil
 			}

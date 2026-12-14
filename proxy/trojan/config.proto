@@ -29,4 +29,5 @@ message ClientConfig {
 message ServerConfig {
   repeated xray.common.protocol.User users = 1;
   repeated Fallback fallbacks = 2;
+  bool replayed_prefix = 3;
 }
