@@ -13,8 +13,17 @@ func (f *fakeRoundTripper) IsClosed() bool {
 	return false
 }
 
+func TestXmuxConfigSnapshot(t *testing.T) {
+	cfg := &XmuxConfig{HMaxRequestTimes: &RangeConfig{From: 7, To: 7}}
+	manager := NewXmuxManager(cfg, func() XmuxConn { return &fakeRoundTripper{} })
+	cfg.HMaxRequestTimes.From, cfg.HMaxRequestTimes.To = 9, 9
+	if got := manager.GetXmuxClient(context.Background()).LeftRequests.Load(); got != 7 {
+		t.Fatalf("caller changed a live pool's request limit to %d", got)
+	}
+}
+
 func TestMaxConnections(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		MaxConnections: &RangeConfig{From: 4, To: 4},
 	}
 
@@ -33,7 +42,7 @@ func TestMaxConnections(t *testing.T) {
 }
 
 func TestCMaxReuseTimes(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		CMaxReuseTimes: &RangeConfig{From: 2, To: 2},
 	}
 
@@ -52,7 +61,7 @@ func TestCMaxReuseTimes(t *testing.T) {
 }
 
 func TestMaxConcurrency(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		MaxConcurrency: &RangeConfig{From: 2, To: 2},
 	}
 
@@ -73,9 +82,7 @@ func TestMaxConcurrency(t *testing.T) {
 }
 
 func TestDefault(t *testing.T) {
-	xmuxConfig := XmuxConfig{}
-
-	xmuxManager := NewXmuxManager(xmuxConfig, func() XmuxConn {
+	xmuxManager := NewXmuxManager(nil, func() XmuxConn {
 		return &fakeRoundTripper{}
 	})
 
@@ -92,7 +99,7 @@ func TestDefault(t *testing.T) {
 }
 
 func TestGetExistingXmuxClient(t *testing.T) {
-	xmuxConfig := XmuxConfig{
+	xmuxConfig := &XmuxConfig{
 		MaxConnections: &RangeConfig{From: 2, To: 2},
 	}
 

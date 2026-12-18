@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -43,8 +44,21 @@ type dialerConf struct {
 	*internet.MemoryStreamConfig
 }
 
+// One reference belongs to the cache, plus one for each open stream.
+// Removing an outbound drops only the cache reference.
+type pooledClient struct {
+	*grpc.ClientConn
+	refs atomic.Int64
+}
+
+func (p *pooledClient) release() {
+	if p.refs.Add(-1) == 0 {
+		_ = p.ClientConn.Close()
+	}
+}
+
 var (
-	globalDialerMap    map[dialerConf]*grpc.ClientConn
+	globalDialerMap    map[dialerConf]*pooledClient
 	globalDialerAccess sync.Mutex
 )
 
@@ -55,37 +69,42 @@ func dialgRPC(ctx context.Context, dest net.Destination, streamSettings *interne
 	if err != nil {
 		return nil, errors.New("Cannot dial gRPC").Base(err)
 	}
-	client := encoding.NewGRPCServiceClient(conn)
+	client := encoding.NewGRPCServiceClient(conn.ClientConn)
+	release := sync.OnceFunc(conn.release)
 	if grpcSettings.MultiMode {
 		errors.LogDebug(ctx, "using gRPC multi mode service name: `"+grpcSettings.getServiceName()+"` stream name: `"+grpcSettings.getTunMultiStreamName()+"`")
 		grpcService, err := client.(encoding.GRPCServiceClientX).TunMultiCustomName(ctx, grpcSettings.getServiceName(), grpcSettings.getTunMultiStreamName())
 		if err != nil {
+			release()
 			return nil, errors.New("Cannot dial gRPC").Base(err)
 		}
-		return encoding.NewMultiHunkConn(grpcService, nil, nil), nil
+		return encoding.NewMultiHunkConn(grpcService, release, nil), nil
 	}
 
 	errors.LogDebug(ctx, "using gRPC tun mode service name: `"+grpcSettings.getServiceName()+"` stream name: `"+grpcSettings.getTunStreamName()+"`")
 	grpcService, err := client.(encoding.GRPCServiceClientX).TunCustomName(ctx, grpcSettings.getServiceName(), grpcSettings.getTunStreamName())
 	if err != nil {
+		release()
 		return nil, errors.New("Cannot dial gRPC").Base(err)
 	}
 
-	return encoding.NewHunkConn(grpcService, nil, nil), nil
+	return encoding.NewHunkConn(grpcService, release, nil), nil
 }
 
-func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*grpc.ClientConn, error) {
+func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (*pooledClient, error) {
 	globalDialerAccess.Lock()
 	defer globalDialerAccess.Unlock()
 
 	if globalDialerMap == nil {
-		globalDialerMap = make(map[dialerConf]*grpc.ClientConn)
+		globalDialerMap = make(map[dialerConf]*pooledClient)
 	}
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 	grpcSettings := streamSettings.ProtocolSettings.(*Config)
 
-	if client, found := globalDialerMap[dialerConf{dest, streamSettings}]; found && client.GetState() != connectivity.Shutdown {
+	key := dialerConf{dest, streamSettings}
+	if client, found := globalDialerMap[key]; found && client.GetState() != connectivity.Shutdown {
+		client.refs.Add(1)
 		return client, nil
 	}
 
@@ -195,10 +214,25 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
 			userAgent = ""
 		}
 		setUserAgent(conn, userAgent)
-		conn.Connect()
+	} else {
+		return nil, err
 	}
-	globalDialerMap[dialerConf{dest, streamSettings}] = conn
-	return conn, err
+	client := &pooledClient{ClientConn: conn}
+	client.refs.Store(2)
+	if !streamSettings.OnDialerClose(func() {
+		globalDialerAccess.Lock()
+		if globalDialerMap[key] == client {
+			delete(globalDialerMap, key)
+		}
+		globalDialerAccess.Unlock()
+		client.release()
+	}) {
+		_ = conn.Close()
+		return nil, errors.New("gRPC outbound closed")
+	}
+	globalDialerMap[key] = client
+	conn.Connect()
+	return client, nil
 }
 
 // setUserAgent overrides the user-agent on a ClientConn to remove the

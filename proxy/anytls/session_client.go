@@ -127,12 +127,16 @@ func (s *session) openStream(ctx context.Context, target net.Destination, link *
 
 	sid := s.nextSID.Add(1) - 1
 	st := newStream(sid, link)
-	waitForSynAck := sid >= 2 && s.peerVersion >= 2
 	s.streamsMu.Lock()
+	if s.isClosed() {
+		s.streamsMu.Unlock()
+		return nil, errors.New("anytls: session closed")
+	}
+	waitForSynAck := sid >= 2 && s.peerVersion >= 2
 	s.streams[st.sid] = st
-	s.streamsMu.Unlock()
 	s.activeStreams.Add(1)
 	s.inIdlePool.Store(false)
+	s.streamsMu.Unlock()
 
 	var ch chan error
 	if waitForSynAck {

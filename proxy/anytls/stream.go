@@ -157,6 +157,20 @@ func newStream(sid uint32, link *transport.Link) *stream {
 	}
 }
 
+// A fast peer can finish this stream before openStream returns. In that
+// case run the hook now, once, rather than leaving an unpooled session.
+func (st *stream) onDone(hook func()) {
+	st.errMu.Lock()
+	select {
+	case <-st.done:
+		st.errMu.Unlock()
+		hook()
+	default:
+		st.dieHook = hook
+		st.errMu.Unlock()
+	}
+}
+
 func (st *stream) close(err error) {
 	// 流结束即取消其 dispatch ctx → 触发 dispatcher 注册的 RemoveIP,让在线 IP 按活跃流实时清理(#731)。
 	if st.cancel != nil {
@@ -177,9 +191,12 @@ func (st *stream) close(err error) {
 		st.err = err
 		st.errMu.Unlock()
 		st.closeLink()
+		st.errMu.Lock()
 		close(st.done)
-		if st.dieHook != nil {
-			st.dieHook()
+		hook := st.dieHook
+		st.errMu.Unlock()
+		if hook != nil {
+			hook()
 		}
 	})
 }

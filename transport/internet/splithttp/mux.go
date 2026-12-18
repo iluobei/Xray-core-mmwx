@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 )
@@ -23,6 +25,7 @@ type XmuxClient struct {
 	LeftRequests atomic.Int32
 	UnreusableAt time.Time
 	NotUsed      atomic.Bool
+	closed       atomic.Bool
 }
 
 func (c *XmuxClient) AddRunning() {
@@ -36,20 +39,27 @@ func (c *XmuxClient) DoneRunning() {
 
 // close the XmuxConn if it is not used and has no running requests
 func (c *XmuxClient) maybeClose() {
-	if c.NotUsed.Load() && c.Running.Load() <= 0 {
+	if c.NotUsed.Load() && c.Running.Load() <= 0 && c.closed.CompareAndSwap(false, true) {
 		common.Close(c.XmuxConn)
 	}
 }
 
 type XmuxManager struct {
-	xmuxConfig  XmuxConfig
+	xmuxConfig  *XmuxConfig
 	concurrency int32
 	connections int32
 	newConnFunc func() XmuxConn
 	xmuxClients []*XmuxClient
 }
 
-func NewXmuxManager(xmuxConfig XmuxConfig, newConnFunc func() XmuxConn) *XmuxManager {
+func NewXmuxManager(xmuxConfig *XmuxConfig, newConnFunc func() XmuxConn) *XmuxManager {
+	// Keep a private snapshot. Copying a live protobuf by value also copies
+	// the runtime state, and retaining the caller's pointer shares its ranges.
+	if xmuxConfig == nil {
+		xmuxConfig = &XmuxConfig{}
+	} else {
+		xmuxConfig = proto.CloneOf(xmuxConfig)
+	}
 	return &XmuxManager{
 		xmuxConfig:  xmuxConfig,
 		concurrency: xmuxConfig.GetNormalizedMaxConcurrency().rand(),

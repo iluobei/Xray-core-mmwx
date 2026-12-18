@@ -36,6 +36,7 @@ func init() {
 
 // Server is an inbound connection handler that handles messages in trojan protocol.
 type Server struct {
+	sharedTCPMatch protocol.SharedTCPMatch
 	sharedHTTP     func(net.Conn, []byte)
 	replayedPrefix bool
 	policyManager  policy.Manager
@@ -77,43 +78,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 			}
 			server.fallbacks[fb.Name][fb.Alpn][fb.Path] = fb
 		}
-		if server.fallbacks[""] != nil {
-			for name, apfb := range server.fallbacks {
-				if name != "" {
-					for alpn := range server.fallbacks[""] {
-						if apfb[alpn] == nil {
-							apfb[alpn] = make(map[string]*Fallback)
-						}
-					}
-				}
-			}
-		}
-		for _, apfb := range server.fallbacks {
-			if apfb[""] != nil {
-				for alpn, pfb := range apfb {
-					if alpn != "" { // && alpn != "h2" {
-						for path, fb := range apfb[""] {
-							if pfb[path] == nil {
-								pfb[path] = fb
-							}
-						}
-					}
-				}
-			}
-		}
-		if server.fallbacks[""] != nil {
-			for name, apfb := range server.fallbacks {
-				if name != "" {
-					for alpn, pfb := range server.fallbacks[""] {
-						for path, fb := range pfb {
-							if apfb[alpn][path] == nil {
-								apfb[alpn][path] = fb
-							}
-						}
-					}
-				}
-			}
-		}
+		protocol.InheritFallbacks(server.fallbacks)
 	}
 
 	return server, nil
@@ -178,6 +143,11 @@ func (s *Server) readFirstRequest(r io.Reader, first *buf.Buffer) (int64, error)
 			}
 		}
 	}
+}
+
+// SetSharedTCPMatch is called before the listener starts.
+func (s *Server) SetSharedTCPMatch(match func(string, string, []byte) bool) {
+	s.sharedTCPMatch = match
 }
 
 // SetSharedHTTPFallback is installed once before the listener starts.
@@ -464,6 +434,9 @@ func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.S
 		alpn = ""
 	}
 	pfb := apfb[alpn]
+	if alpn == "h2" && s.sharedTCPMatch != nil {
+		pfb = protocol.SharedTCPPaths(apfb, first.Bytes(), s.sharedTCPMatch)
+	}
 	if pfb == nil {
 		return errors.New(`failed to find the default "alpn" config`)
 	}

@@ -649,7 +649,9 @@ func (s *session) readLoop(ctx context.Context) error {
 						continue
 					}
 					if v, err := strconv.Atoi(kv[1]); err == nil {
+						s.streamsMu.Lock()
 						s.peerVersion = byte(v)
+						s.streamsMu.Unlock()
 					}
 				}
 			} else {

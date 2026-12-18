@@ -39,6 +39,8 @@ type Client struct {
 	authHash             [32]byte
 
 	poolMu       sync.Mutex
+	closed       bool
+	stopCleanup  chan struct{}
 	idleSessions []uint64
 	sessionsMu   sync.Mutex
 	sessions     map[uint64]*session
@@ -81,7 +83,6 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		client.idleSessionTimeout = time.Duration(value) * time.Second
 	}
 	client.minIdleSession = int(config.GetMinIdleSession())
-	go client.cleanupIdleSessions()
 	return client, nil
 }
 
@@ -100,6 +101,10 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 	var sess *session
 	c.poolMu.Lock()
+	if c.closed {
+		c.poolMu.Unlock()
+		return errors.New("anytls: outbound closed")
+	}
 	c.sessionsMu.Lock()
 	for len(c.idleSessions) > 0 {
 		last := len(c.idleSessions) - 1
@@ -190,12 +195,11 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 		sess.close(err)
 		return errors.New("anytls: failed to open stream").Base(err)
 	}
-	stream.dieHook = func() {
-		if sess.isClosed() || sess.activeStreams.Load() != 0 {
-			return
+	stream.onDone(func() {
+		if !sess.isClosed() && sess.activeStreams.Load() == 0 {
+			c.markSessionIdle(sess)
 		}
-		c.markSessionIdle(sess)
-	}
+	})
 	go stream.pumpUplink(sess)
 
 	select {
@@ -204,6 +208,35 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Only retire idle sessions. Streams checked out before handler removal
+// drain normally and markSessionIdle will close their session on return.
+func (c *Client) Close() error {
+	c.poolMu.Lock()
+	if c.closed {
+		c.poolMu.Unlock()
+		return nil
+	}
+	c.closed = true
+	if c.stopCleanup != nil {
+		close(c.stopCleanup)
+	}
+	c.sessionsMu.Lock()
+	idle := make([]*session, 0, len(c.idleSessions))
+	for _, seq := range c.idleSessions {
+		if s := c.sessions[seq]; s != nil && s.inIdlePool.Swap(false) {
+			idle = append(idle, s)
+		}
+	}
+	c.idleSessions = nil
+	c.sessionsMu.Unlock()
+	c.poolMu.Unlock()
+	// close invokes dieHook, which acquires sessionsMu.
+	for _, s := range idle {
+		s.close(nil)
+	}
+	return nil
 }
 
 func (c *Client) markSessionIdle(sess *session) {
@@ -216,6 +249,17 @@ func (c *Client) markSessionIdle(sess *session) {
 	sess.idleSinceNano.Store(time.Now().UnixNano())
 
 	c.poolMu.Lock()
+	if c.closed {
+		c.poolMu.Unlock()
+		sess.inIdlePool.Store(false)
+		sess.close(nil)
+		return
+	}
+	// Unused outbounds and failed hot additions need no background task.
+	if c.stopCleanup == nil {
+		c.stopCleanup = make(chan struct{})
+		go c.cleanupIdleSessions()
+	}
 	c.idleSessions = append(c.idleSessions, sess.seq)
 	c.poolMu.Unlock()
 }
@@ -224,7 +268,12 @@ func (c *Client) cleanupIdleSessions() {
 	ticker := time.NewTicker(c.idleSessionCheckInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-c.stopCleanup:
+			return
+		case <-ticker.C:
+		}
 		now := time.Now()
 		var toClose []*session
 

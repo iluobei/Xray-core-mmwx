@@ -73,6 +73,7 @@ func init() {
 
 // Handler is an inbound connection handler that handles messages in VLess protocol.
 type Handler struct {
+	sharedTCPMatch         protocol.SharedTCPMatch
 	sharedHTTP             func(net.Conn, []byte)
 	replayedPrefix         bool
 	inboundHandlerManager  feature_inbound.Manager
@@ -137,43 +138,7 @@ func New(ctx context.Context, config *Config, dc dns.Client, validator vless.Val
 				}
 			*/
 		}
-		if handler.fallbacks[""] != nil {
-			for name, apfb := range handler.fallbacks {
-				if name != "" {
-					for alpn := range handler.fallbacks[""] {
-						if apfb[alpn] == nil {
-							apfb[alpn] = make(map[string]*Fallback)
-						}
-					}
-				}
-			}
-		}
-		for _, apfb := range handler.fallbacks {
-			if apfb[""] != nil {
-				for alpn, pfb := range apfb {
-					if alpn != "" { // && alpn != "h2" {
-						for path, fb := range apfb[""] {
-							if pfb[path] == nil {
-								pfb[path] = fb
-							}
-						}
-					}
-				}
-			}
-		}
-		if handler.fallbacks[""] != nil {
-			for name, apfb := range handler.fallbacks {
-				if name != "" {
-					for alpn, pfb := range handler.fallbacks[""] {
-						for path, fb := range pfb {
-							if apfb[alpn][path] == nil {
-								apfb[alpn][path] = fb
-							}
-						}
-					}
-				}
-			}
-		}
+		protocol.InheritFallbacks(handler.fallbacks)
 	}
 
 	return handler, nil
@@ -273,6 +238,11 @@ func (*Handler) Network() []net.Network {
 // lookup without relying on access logs.
 type authenticationObserver interface {
 	ObserveVLESSAuthentication(ctx context.Context, id [16]byte, authenticated bool)
+}
+
+// SetSharedTCPMatch is called before the listener starts.
+func (h *Handler) SetSharedTCPMatch(match func(string, string, []byte) bool) {
+	h.sharedTCPMatch = match
 }
 
 // SetSharedHTTPFallback is called before Start, only for a terminal local
@@ -410,6 +380,9 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 				alpn = ""
 			}
 			pfb := apfb[alpn]
+			if alpn == "h2" && h.sharedTCPMatch != nil {
+				pfb = protocol.SharedTCPPaths(apfb, first.Bytes(), h.sharedTCPMatch)
+			}
 			if pfb == nil {
 				return errors.New(`failed to find the default "alpn" config`)
 			}

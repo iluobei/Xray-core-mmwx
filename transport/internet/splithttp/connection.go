@@ -24,7 +24,9 @@ func (c *splitConn) Read(b []byte) (int, error) {
 
 func (c *splitConn) Close() error {
 	if c.onClose != nil {
-		c.onClose()
+		// Return the lease after the response body is closed so the
+		// transport sees the final HTTP/2 stream as idle.
+		defer c.onClose()
 	}
 
 	err := c.writer.Close()
@@ -34,7 +36,7 @@ func (c *splitConn) Close() error {
 	}
 
 	if err2 != nil {
-		return err
+		return err2
 	}
 
 	return nil

@@ -20,14 +20,13 @@ type Manager struct {
 	taggedHandler    map[string]outbound.Handler
 	untaggedHandlers []outbound.Handler
 	running          bool
-	tagsCache        *sync.Map
+	tagsCache        sync.Map
 }
 
 // New creates a new Manager.
 func New(ctx context.Context, config *proxyman.OutboundConfig) (*Manager, error) {
 	m := &Manager{
 		taggedHandler: make(map[string]outbound.Handler),
-		tagsCache:     &sync.Map{},
 	}
 	return m, nil
 }
@@ -104,7 +103,9 @@ func (m *Manager) AddHandler(ctx context.Context, handler outbound.Handler) erro
 	m.access.Lock()
 	defer m.access.Unlock()
 
-	m.tagsCache = &sync.Map{}
+	// Select reads the cache without access on hits. Invalidate its
+	// contents in place so concurrent readers never race a pointer swap.
+	m.tagsCache.Clear()
 
 	if m.defaultHandler == nil {
 		m.defaultHandler = handler
@@ -135,7 +136,7 @@ func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
 	m.access.Lock()
 	defer m.access.Unlock()
 
-	m.tagsCache = &sync.Map{}
+	m.tagsCache.Clear()
 
 	// 移除时必须 Close:只从 map 里删掉,handler 持有的资源不会释放。
 	// WireGuard 出站自带 gvisor 协议栈 + UDP bind —— 不 Close 的话面板上把出站删了、

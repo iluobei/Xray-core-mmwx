@@ -3,6 +3,7 @@ package internet
 import (
 	"context"
 	"reflect"
+	"sync"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
@@ -21,6 +22,37 @@ type MemoryStreamConfig struct {
 	QuicParams       *QuicParams
 	SocketSettings   *SocketConfig
 	DownloadSettings *MemoryStreamConfig
+
+	dialersMu     sync.Mutex
+	retired       bool
+	dialerCleanup []func()
+}
+
+// Register a cache entry once, at creation. An outbound owns its own
+// stream settings, even when multiple instances use the same destination.
+func (s *MemoryStreamConfig) OnDialerClose(cleanup func()) bool {
+	s.dialersMu.Lock()
+	defer s.dialersMu.Unlock()
+	if s.retired {
+		return false
+	}
+	s.dialerCleanup = append(s.dialerCleanup, cleanup)
+	return true
+}
+
+func (s *MemoryStreamConfig) CloseDialers() {
+	if s == nil {
+		return
+	}
+	s.dialersMu.Lock()
+	s.retired = true
+	hooks := s.dialerCleanup
+	s.dialerCleanup = nil
+	s.dialersMu.Unlock()
+	// Transport caches have their own locks. Never hold both on teardown.
+	for _, cleanup := range hooks {
+		cleanup()
+	}
 }
 
 // ToMemoryStreamConfig converts a StreamConfig to MemoryStreamConfig. It returns a default non-nil MemoryStreamConfig for nil input.
