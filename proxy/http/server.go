@@ -118,7 +118,7 @@ Start:
 		return errors.New("failed to read http request").Base(err)
 	}
 
-	if len(s.config.Accounts) > 0 {
+	if s.config.RequireAuth || len(s.config.Accounts) > 0 {
 		user, pass, ok := parseBasicAuth(request.Header.Get("Proxy-Authorization"))
 		if !ok || !s.config.HasAccount(user, pass) {
 			return common.Error2(conn.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"proxy\"\r\n\r\n")))

@@ -18,6 +18,8 @@ message ServerConfig {
   map<string, string> accounts = 2;
   bool allow_transparent = 3;
   uint32 user_level = 4;
+  // Keep authentication mandatory when a managed account list is empty.
+  bool require_auth = 5;
 }
 
 message Header {

@@ -45,6 +45,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		UserLevel: config.UserLevel,
 	}
 	if config.AuthType == AuthType_PASSWORD {
+		httpConfig.RequireAuth = true
 		httpConfig.Accounts = config.Accounts
 	}
 	s.httpServer, _ = http.NewServer(ctx, httpConfig)
