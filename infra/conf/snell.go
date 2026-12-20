@@ -36,10 +36,37 @@ type SnellServerConfig struct {
 	ShadowTLS *SnellShadowTLS `json:"shadowTls"`
 }
 
+func (u *SnellUser) hasInboundFields() bool {
+	return u.Version != 0 || u.V6Mode != "" || u.ObfsMode != "" || u.ObfsHost != ""
+}
+
+// fillInboundFields 让没带入站级字段(版本 / v6 模式 / 混淆)的用户跟随第一个带了的用户。
+//
+// 这几项是整个入站的设置,服务端只看 users[0];而面板给套餐用户只写 psk / email。带版本的那条
+// 被删掉或挪到后面之后,运行中的入站不受影响,下一次重启却会按默认的 v4 起来,v6 客户端全部连不上。
+func (c *SnellServerConfig) fillInboundFields() {
+	var from *SnellUser
+	for _, u := range c.Users {
+		if u.hasInboundFields() {
+			from = u
+			break
+		}
+	}
+	if from == nil {
+		return
+	}
+	for _, u := range c.Users {
+		if !u.hasInboundFields() {
+			u.Version, u.V6Mode, u.ObfsMode, u.ObfsHost = from.Version, from.V6Mode, from.ObfsMode, from.ObfsHost
+		}
+	}
+}
+
 func (c *SnellServerConfig) Build() (proto.Message, error) {
 	cfg := &snell.ServerConfig{
 		Users: make([]*protocol.User, 0, len(c.Users)),
 	}
+	c.fillInboundFields()
 	for _, u := range c.Users {
 		if u.PSK == "" {
 			return nil, errors.New("SNELL: user psk is required")
