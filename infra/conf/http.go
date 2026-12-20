@@ -23,6 +23,7 @@ func (v *HTTPAccount) Build() *http.Account {
 }
 
 type HTTPServerConfig struct {
+	RequireAuth bool           `json:"requireAuth"`
 	Users       []*HTTPAccount `json:"users"`
 	Accounts    []*HTTPAccount `json:"accounts"`
 	Transparent bool           `json:"allowTransparent"`
@@ -31,6 +32,7 @@ type HTTPServerConfig struct {
 
 func (c *HTTPServerConfig) Build() (proto.Message, error) {
 	config := &http.ServerConfig{
+		RequireAuth:      c.RequireAuth,
 		AllowTransparent: c.Transparent,
 		UserLevel:        c.UserLevel,
 	}

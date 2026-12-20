@@ -14,6 +14,16 @@ func TestHTTPServerConfig(t *testing.T) {
 
 	runMultiTestCase(t, []TestCase{
 		{
+			Input:  `{"accounts":[],"requireAuth":true}`,
+			Parser: loadJSON(creator),
+			Output: &http.ServerConfig{RequireAuth: true},
+		},
+		{
+			Input:  `{"accounts":[]}`,
+			Parser: loadJSON(creator),
+			Output: &http.ServerConfig{},
+		},
+		{
 			Input: `{
 				"accounts": [
 					{
