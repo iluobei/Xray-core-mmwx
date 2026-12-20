@@ -57,13 +57,10 @@ func readText(br *buf.BufferedReader, length int) (string, error) {
 	if length <= 0 {
 		return "", nil
 	}
-	body := buf.New()
-	bodyBytes := body.Extend(int32(length))
-	if _, err := io.ReadFull(br, bodyBytes); err != nil {
-		body.Release()
+	// 帧长是 16 位,文本帧体可以超过单个池缓冲(buf.Size),按实际长度分配
+	body := make([]byte, length)
+	if _, err := io.ReadFull(br, body); err != nil {
 		return "", err
 	}
-	text := string(bodyBytes)
-	body.Release()
-	return text, nil
+	return string(body), nil
 }

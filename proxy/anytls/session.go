@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
@@ -25,6 +26,14 @@ import (
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
+
+// maxSessionStreams 是服务端一条会话上同时存在的流数上限,超出的新流直接拒绝。
+// sing-anytls / mihomo 每条会话同一时刻只跑一条流(空闲会话复用),正常使用远到不了。
+const maxSessionStreams = 1024
+
+// pendingStreamTimeout:客户端开了流(SYN)却一直不发首帧(目标地址)时,多久后结束这条流。
+// 正常客户端 SYN 后紧跟着就发首帧。变量而非常量只为测试能调短。
+var pendingStreamTimeout = 30 * time.Second
 
 type session struct {
 	isClient bool
@@ -321,6 +330,7 @@ func (s *session) close(err error) {
 	s.streamsMu.Lock()
 	streams := make([]*stream, 0, len(s.streams))
 	for _, st := range s.streams {
+		st.stopSynTimer()
 		streams = append(streams, st)
 	}
 	s.streams = make(map[uint32]*stream)
@@ -342,6 +352,7 @@ func (s *session) finishStream(sid uint32, err error) {
 	s.streamsMu.Lock()
 	st := s.streams[sid]
 	if st != nil {
+		st.stopSynTimer()
 		delete(s.streams, sid)
 	}
 	s.streamsMu.Unlock()
@@ -354,6 +365,36 @@ func (s *session) finishStream(sid uint32, err error) {
 		s.activeStreams.Add(-1)
 	}
 	st.close(err)
+}
+
+// addPendingStream 登记一条刚开、还没收到首帧的流;同号的流已存在时什么都不做。
+// 会话上的流已达上限时返回 false。
+func (s *session) addPendingStream(sid uint32) bool {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	if _, ok := s.streams[sid]; ok {
+		return true
+	}
+	if len(s.streams) >= maxSessionStreams {
+		return false
+	}
+	st := &stream{sid: sid}
+	st.synTimer = time.AfterFunc(pendingStreamTimeout, func() { s.expirePendingStream(st) })
+	s.streams[sid] = st
+	return true
+}
+
+// expirePendingStream 结束一条等不到首帧的流。首帧已到(计时器已停)或流已结束时什么都不做。
+func (s *session) expirePendingStream(st *stream) {
+	s.streamsMu.Lock()
+	if s.streams[st.sid] != st || st.synTimer == nil {
+		s.streamsMu.Unlock()
+		return
+	}
+	st.synTimer = nil
+	delete(s.streams, st.sid)
+	s.streamsMu.Unlock()
+	s.rejectStream(st.sid, nil)
 }
 
 // rejectStream:新流分发被拒(限速的并发连接上限等)时告诉客户端,只结束这一条流,同参考实现
@@ -531,11 +572,10 @@ func (s *session) readLoop(ctx context.Context) error {
 					}
 					continue
 				}
-				s.streamsMu.Lock()
-				if _, ok := s.streams[sid]; !ok {
-					s.streams[sid] = &stream{sid: sid}
+				if !s.addPendingStream(sid) {
+					errors.LogWarning(ctx, "anytls: too many streams on one session, rejected streamId=", sid)
+					s.rejectStream(sid, errors.New("anytls: too many streams"))
 				}
-				s.streamsMu.Unlock()
 			}
 		case cmdPSH:
 			if length <= 0 {
@@ -545,6 +585,9 @@ func (s *session) readLoop(ctx context.Context) error {
 			}
 			s.streamsMu.Lock()
 			st := s.streams[sid]
+			if st != nil {
+				st.stopSynTimer()
+			}
 			s.streamsMu.Unlock()
 			if st == nil || st.finRecv {
 				// 流已经结束(FIN 过 / 被踢)后客户端还在路上的数据:丢掉这一帧接着读,同参考实现。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -132,6 +133,9 @@ type stream struct {
 	up *uplinkQueue
 	// finRecv:客户端已发 FIN,up 正在排空(流还留在 map 里,会话关闭时照样能中止它)。只由 readLoop 读写。
 	finRecv bool
+	// synTimer:服务端收到 SYN 后等首帧的计时,首帧到了就停;到点还没来就结束这条流(见 expirePendingStream)。
+	// 由 session.streamsMu 保护。
+	synTimer *time.Timer
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -154,6 +158,14 @@ func newStream(sid uint32, link *transport.Link) *stream {
 		sid:  sid,
 		link: link,
 		done: make(chan struct{}),
+	}
+}
+
+// stopSynTimer 停掉等首帧的计时。调用方持有 session.streamsMu。
+func (st *stream) stopSynTimer() {
+	if st.synTimer != nil {
+		st.synTimer.Stop()
+		st.synTimer = nil
 	}
 }
 
