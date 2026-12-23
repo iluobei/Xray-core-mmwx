@@ -46,8 +46,11 @@ func newDecoy(config *Fallback) (http.Handler, error) {
 			for _, key := range []string{headerPadding, headerPaddingTypeRequest, "Fastopen"} {
 				r.Out.Header.Del(key)
 			}
+			if r.Out.Method == http.MethodConnect {
+				r.Out.Method = connectPlaceholder
+			}
 		},
-		Transport:     transport,
+		Transport:     decoyTransport{transport},
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -75,4 +78,19 @@ func newDecoy(config *Fallback) (http.Handler, error) {
 		}
 		proxy.ServeHTTP(w, r)
 	}), nil
+}
+
+// connectPlaceholder 代替 CONNECT 通过 ReverseProxy:Go 1.27.2 起它见到 CONNECT 就直接报错,伪装站收不到,
+// 探测者会看到 502。空方法不会与真的请求混淆,http.Server 和 HTTP/2 那边都不接受空方法。
+const connectPlaceholder = ""
+
+// decoyTransport 发往伪装站之前把方法换回 CONNECT,伪装站怎么回应就照样转回去。
+type decoyTransport struct{ http.RoundTripper }
+
+func (t decoyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == connectPlaceholder {
+		r = r.WithContext(r.Context()) // 浅拷贝,不改调用方的请求
+		r.Method = http.MethodConnect
+	}
+	return t.RoundTripper.RoundTrip(r)
 }

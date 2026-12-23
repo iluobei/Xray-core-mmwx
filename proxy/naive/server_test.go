@@ -416,6 +416,28 @@ func TestDecoy(t *testing.T) {
 	}
 }
 
+// 伪装站要真的收到 CONNECT,它拒绝时的状态码、头和正文原样转回去。
+func TestDecoyConnectPassthrough(t *testing.T) {
+	var got string
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Method + " " + r.Host
+		w.Header().Set("Server", "nginx")
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, "bad request page")
+	}))
+	defer site.Close()
+	decoy := common.Must2(newDecoy(&Fallback{Url: site.URL}))
+
+	w := httptest.NewRecorder()
+	decoy.ServeHTTP(w, httptest.NewRequest(http.MethodConnect, "example.com:443", nil))
+	if got != "CONNECT example.com:443" {
+		t.Errorf("伪装站收到的是 %q", got)
+	}
+	if w.Code != http.StatusBadRequest || w.Header().Get("Server") != "nginx" || w.Body.String() != "bad request page" {
+		t.Errorf("伪装站的回应没有原样转回: %d %v %q", w.Code, w.Header(), w.Body)
+	}
+}
+
 func (s *testServer) transport(alpn string) http.RoundTripper {
 	config := &gotls.Config{RootCAs: s.roots, ServerName: "naive.test", NextProtos: []string{alpn}}
 	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
