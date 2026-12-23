@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package xray.proxy.naive;
+option csharp_namespace = "Xray.Proxy.Naive";
+option go_package = "github.com/xtls/xray-core/proxy/naive";
+option java_package = "com.xray.proxy.naive";
+option java_multiple_files = true;
+
+import "common/protocol/user.proto";
+
+// Account 是 naive 的用户凭据,对应客户端 Proxy-Authorization: Basic 里的用户名和密码。
+message Account {
+  string username = 1;
+  string password = 2;
+}
+
+// Fallback 是伪装站:没有通过认证的请求原样反代过去。
+message Fallback {
+  // http:// 或 https:// 地址。
+  string url = 1;
+  // true 时把 Host 改成 url 里的主机名(反代外部网站要开);默认保留客户端请求的 Host。
+  bool rewrite_host = 2;
+  // 给伪装站加 X-Forwarded-For / -Host / -Proto。
+  bool x_forwarded = 3;
+  // url 为 https 时不校验证书。
+  bool insecure = 4;
+}
+
+message ServerConfig {
+  repeated xray.common.protocol.User users = 1;
+  // 不设时,没有通过认证的请求一律回普通的 404。
+  Fallback fallback = 2;
+}

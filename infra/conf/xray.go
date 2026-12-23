@@ -17,6 +17,7 @@ import (
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/proxy/masque"
+	"github.com/xtls/xray-core/proxy/naive"
 	"github.com/xtls/xray-core/proxy/trojan"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/inbound"
@@ -43,6 +44,7 @@ var (
 		"anytls":        func() interface{} { return new(AnyTLSServerConfig) },
 		"snell":         func() interface{} { return new(SnellServerConfig) },
 		"mieru":         func() interface{} { return new(MieruServerConfig) },
+		"naive":         func() interface{} { return new(NaiveServerConfig) },
 		"ssh":           func() interface{} { return new(SSHServerConfig) },
 	}, "protocol", "settings")
 
@@ -230,6 +232,11 @@ func (c *InboundDetourConfig) Build() (*core.InboundHandlerConfig, error) {
 			member.ReplayedPrefix = true
 		case *trojan.ServerConfig:
 			member.ReplayedPrefix = true
+		}
+	}
+	if _, ok := ts.(*naive.ServerConfig); ok {
+		if err := checkNaiveStream(c.StreamSetting); err != nil {
+			return nil, err
 		}
 	}
 	if _, ok := ts.(*masque.ServerConfig); !ok && receiverSettings.StreamSettings != nil && receiverSettings.StreamSettings.ProtocolName == "masque" {
