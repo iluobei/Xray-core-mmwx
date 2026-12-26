@@ -19,6 +19,7 @@ import (
 	"github.com/xtls/xray-core/proxy/trojan"
 	vlessin "github.com/xtls/xray-core/proxy/vless/inbound"
 	vmessin "github.com/xtls/xray-core/proxy/vmess/inbound"
+	"github.com/xtls/xray-core/proxy/xwan"
 
 	"github.com/xtls/xray-core/main/commands/base"
 )
@@ -93,6 +94,8 @@ func extractInboundUsers(inb *core.InboundHandlerConfig) []*protocol.User {
 	case *masque.ServerConfig:
 		return ty.Users
 	case *hysteria.ServerConfig:
+		return ty.Users
+	case *xwan.ServerConfig:
 		return ty.Users
 	default:
 		fmt.Println("unsupported inbound type")

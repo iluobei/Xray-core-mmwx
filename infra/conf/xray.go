@@ -22,6 +22,7 @@ import (
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/vless/outbound"
+	"github.com/xtls/xray-core/proxy/xwan"
 	"github.com/xtls/xray-core/transport/internet"
 	"google.golang.org/protobuf/proto"
 )
@@ -45,6 +46,7 @@ var (
 		"snell":         func() interface{} { return new(SnellServerConfig) },
 		"mieru":         func() interface{} { return new(MieruServerConfig) },
 		"naive":         func() interface{} { return new(NaiveServerConfig) },
+		"xwan":          func() interface{} { return new(XwanServerConfig) },
 		"ssh":           func() interface{} { return new(SSHServerConfig) },
 	}, "protocol", "settings")
 
@@ -61,6 +63,7 @@ var (
 		"vmess":       func() interface{} { return new(VMessOutboundConfig) },
 		"trojan":      func() interface{} { return new(TrojanClientConfig) },
 		"hysteria":    func() interface{} { return new(HysteriaClientConfig) },
+		"xwan":        func() interface{} { return new(XwanClientConfig) },
 		"masque":      func() interface{} { return new(MasqueClientConfig) },
 		"dns":         func() interface{} { return new(DNSOutboundConfig) },
 		"wireguard":   func() interface{} { return &WireGuardConfig{IsClient: true} },
@@ -238,6 +241,13 @@ func (c *InboundDetourConfig) Build() (*core.InboundHandlerConfig, error) {
 		if err := checkNaiveStream(c.StreamSetting); err != nil {
 			return nil, err
 		}
+	}
+	if _, ok := ts.(*xwan.ServerConfig); ok {
+		if err := checkXwanStream(c.StreamSetting); err != nil {
+			return nil, err
+		}
+	} else if receiverSettings.StreamSettings != nil && receiverSettings.StreamSettings.ProtocolName == "xwan" {
+		return nil, errors.New("the xwan transport can only be used by the xwan inbound")
 	}
 	if _, ok := ts.(*masque.ServerConfig); !ok && receiverSettings.StreamSettings != nil && receiverSettings.StreamSettings.ProtocolName == "masque" {
 		return nil, errors.New("the masque transport can only be used by the masque inbound")

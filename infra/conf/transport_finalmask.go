@@ -33,8 +33,10 @@ import (
 	"github.com/xtls/xray-core/transport/internet/finalmask/xdns"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xicmp"
 	"github.com/xtls/xray-core/transport/internet/finalmask/xmc"
+	"github.com/xtls/xray-core/transport/internet/finalmask/xwan"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/tls"
+	engine "github.com/xtls/xray-core/transport/internet/xwan/engine"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -92,6 +94,7 @@ var (
 		"sudoku":        func() interface{} { return new(Sudoku) },
 		"xdns":          func() interface{} { return new(XDNS) },
 		"xicmp":         func() interface{} { return new(Xicmp) },
+		"xwan":          func() interface{} { return new(XwanMask) },
 		"realm":         func() interface{} { return new(Realm) },
 		"udphop":        func() interface{} { return new(UDPHop) },
 	}, "type", "settings")
@@ -784,6 +787,18 @@ func (c *Salamander) Build() (proto.Message, error) {
 	return &salamander.Config{
 		Password: c.Password,
 	}, nil
+}
+
+type XwanMask struct {
+	Mode     string `json:"mode"`
+	Password string `json:"password"`
+}
+
+func (c *XwanMask) Build() (proto.Message, error) {
+	if _, err := engine.ObfsConn(nil, c.Mode, c.Password, false); err != nil {
+		return nil, errors.New("invalid xwan mask").Base(err)
+	}
+	return &xwan.Config{Mode: c.Mode, Password: c.Password}, nil
 }
 
 type Sudoku struct {

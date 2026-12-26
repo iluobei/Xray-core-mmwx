@@ -35,11 +35,16 @@ func NormalizeBBRProfile(profile string) (string, error) {
 }
 
 func UseBBR(conn *quic.Conn, profile bbr.Profile) {
-	conn.SetCongestionControl(bbr.NewBbrSender(
+	conn.SetCongestionControl(NewBBR(conn, profile))
+}
+
+// NewBBR returns the sender UseBBR sets, for a transport that wraps it.
+func NewBBR(conn *quic.Conn, profile bbr.Profile) congestion.CongestionControlEx {
+	return bbr.NewBbrSender(
 		bbr.DefaultClock{},
 		seedPacketSize(conn.InitialPacketSize(), bbr.GetInitialPacketSize(conn.RemoteAddr())),
 		profile,
-	))
+	)
 }
 
 // seedPacketSize picks the datagram size to seed a replacement congestion

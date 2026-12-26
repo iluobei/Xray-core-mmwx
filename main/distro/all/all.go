@@ -40,6 +40,7 @@ import (
 	_ "github.com/xtls/xray-core/proxy/snell"
 	_ "github.com/xtls/xray-core/proxy/mieru"
 	_ "github.com/xtls/xray-core/proxy/naive"
+	_ "github.com/xtls/xray-core/proxy/xwan"
 	_ "github.com/xtls/xray-core/proxy/ssh"
 	_ "github.com/xtls/xray-core/proxy/dns"
 	_ "github.com/xtls/xray-core/proxy/dokodemo"

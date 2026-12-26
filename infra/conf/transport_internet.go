@@ -38,6 +38,8 @@ func (p TransportProtocol) Build() (string, error) {
 		return "", errors.PrintRemovedFeatureError("QUIC transport (without web service, etc.)", "XHTTP stream-one H3")
 	case "hysteria":
 		return "hysteria", nil
+	case "xwan":
+		return "xwan", nil
 	case "masque":
 		return "masque", nil
 	case "xdrive":
@@ -65,6 +67,7 @@ type StreamConfig struct {
 	WSSettings          *WebSocketConfig   `json:"wsSettings"`
 	HTTPUPGRADESettings *HttpUpgradeConfig `json:"httpupgradeSettings"`
 	HysteriaSettings    *HysteriaConfig    `json:"hysteriaSettings"`
+	XWANSettings        *HysteriaConfig    `json:"xwanSettings"` // 和 hysteriaSettings 一样,只是不看 version
 	MASQUESettings      *MasqueConfig      `json:"masqueSettings"`
 	XDRIVESettings      *XDriveConfig      `json:"xdriveSettings"`
 	SocketSettings      *SocketConfig      `json:"sockopt"`
@@ -208,6 +211,18 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 		config.TransportSettings = append(config.TransportSettings, &internet.TransportConfig{
 			ProtocolName: "hysteria",
 			Settings:     serial.ToTypedMessage(hs),
+		})
+	}
+	if c.XWANSettings != nil {
+		settings := *c.XWANSettings
+		settings.Version = 2
+		xs, err := settings.Build()
+		if err != nil {
+			return nil, errors.New("Failed to build XWAN config.").Base(err)
+		}
+		config.TransportSettings = append(config.TransportSettings, &internet.TransportConfig{
+			ProtocolName: "xwan",
+			Settings:     serial.ToTypedMessage(xs),
 		})
 	}
 	if c.MASQUESettings != nil {

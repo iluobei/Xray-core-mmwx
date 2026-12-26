@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package xray.proxy.xwan;
+option csharp_namespace = "Xray.Proxy.Xwan";
+option go_package = "github.com/xtls/xray-core/proxy/xwan";
+option java_package = "com.xray.proxy.xwan";
+option java_multiple_files = true;
+
+import "common/protocol/server_spec.proto";
+import "common/protocol/user.proto";
+
+message ClientConfig {
+  xray.common.protocol.ServerEndpoint server = 1;
+}
+
+// 用户的 account 是 xray.proxy.hysteria.account.Account:一个密码。
+message ServerConfig {
+  repeated xray.common.protocol.User users = 1;
+}

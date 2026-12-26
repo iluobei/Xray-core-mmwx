@@ -43,8 +43,8 @@ type httpHandler struct {
 	remote net.Addr
 }
 
-// clientAddr 这条 QUIC 连接的客户端地址(转发链 UDP 透传时是真实客户端,见 internet.ResolveUDPClientAddr)。
-func clientAddr(conn *quic.Conn) net.Addr {
+// ClientAddr 这条 QUIC 连接的客户端地址(转发链 UDP 透传时是真实客户端,见 internet.ResolveUDPClientAddr)。
+func ClientAddr(conn *quic.Conn) net.Addr {
 	ra := conn.RemoteAddr()
 	if la, ok := conn.LocalAddr().(*net.UDPAddr); ok && la != nil {
 		if a, ok := internet.ResolveUDPClientAddr(ra, la.Port); ok {
@@ -81,7 +81,7 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 		if user != nil || ok {
 			h.auth = true
 			h.user = user
-			h.remote = clientAddr(h.conn)
+			h.remote = ClientAddr(h.conn)
 
 			conn := h.conn
 			quicParams := h.quicParams
@@ -212,23 +212,8 @@ func (l *Listener) Close() error {
 	return errors.Combine(l.listener.Close(), l.tr.Close(), l.pktConn.Close())
 }
 
-func Listen(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
-	if address.Family().IsDomain() {
-		return nil, errors.New("address is domain")
-	}
-
-	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
-	if tlsConfig == nil {
-		return nil, errors.New("tls config is nil")
-	}
-
-	validator := ValidatorFromContext(ctx)
-	config := streamSettings.ProtocolSettings.(*Config)
-
-	if validator == nil && config.Auth == "" {
-		return nil, errors.New("validator is nil")
-	}
-
+// MasqHandler 伪装站:没有通过认证的请求由它回应。
+func (config *Config) MasqHandler() (http.Handler, error) {
 	var masqHandler http.Handler
 	switch strings.ToLower(config.MasqType) {
 	case "", "404":
@@ -296,6 +281,30 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	default:
 		return nil, errors.New("unknown masq type")
 	}
+	return masqHandler, nil
+}
+
+func Listen(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
+	if address.Family().IsDomain() {
+		return nil, errors.New("address is domain")
+	}
+
+	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
+	if tlsConfig == nil {
+		return nil, errors.New("tls config is nil")
+	}
+
+	validator := ValidatorFromContext(ctx)
+	config := streamSettings.ProtocolSettings.(*Config)
+
+	if validator == nil && config.Auth == "" {
+		return nil, errors.New("validator is nil")
+	}
+
+	masqHandler, err := config.MasqHandler()
+	if err != nil {
+		return nil, err
+	}
 
 	quicParams := streamSettings.QuicParams
 	if quicParams == nil {
@@ -337,7 +346,6 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	}
 
 	var pktConn net.PacketConn
-	var err error
 	if streamSettings.FinalMask != nil {
 		pktConn, err = streamSettings.FinalMask.ListenPacket(context.Background(), &net.UDPAddr{IP: address.IP(), Port: int(port)})
 	} else {
