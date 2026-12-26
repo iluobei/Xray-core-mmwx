@@ -202,3 +202,85 @@ func TestWriterGoesOnSoon(t *testing.T) {
 	}
 	t.Fatal("a write still waits after 64 KiB have gone out")
 }
+
+// TestFallingBehind holds what the decoder does when packets wait too long for it: it takes the
+// symbols as they come, asks for the others, and goes back to working them out later.
+func TestFallingBehind(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		var reported report
+		path := &wire{rng: mrand.New(mrand.NewSource(1)), to: func(b []byte) { reported, _ = parseReport(b, 1<<20, 1<<20) }}
+		got := make(map[string]bool)
+		r := newRx(path, func(b []byte) error { got[string(b)] = true; return nil })
+		data, serial := noise(256*symbolSize, 3), uint32(0)
+		symbol := func(id int) []byte { return data[id*symbolSize:][:symbolSize] }
+		original := func(id int) []byte {
+			serial++
+			b := make([]byte, engineHeader, maxDatagram)
+			putOriginal(b, serial, id)
+			return append(b, symbol(id)...)
+		}
+		check := func() []byte {
+			serial++
+			b := make([]byte, engineHeader+symbolSize)
+			putCheck(b, serial, 256, 256, false)
+			for id := range 256 {
+				if c := slidingCoeff(serial, 255-id, false); c != 0 {
+					new(gfKernel).addScaled(b[engineHeader:], symbol(id), c)
+				}
+			}
+			return b
+		}
+		// feed hands packets to the decoder that came in some time ago.
+		feed := func(ago time.Duration, packets [][]byte) {
+			ctx, stop := context.WithCancel(context.Background())
+			input, done := make(chan arrival, len(packets)), make(chan error)
+			for _, b := range packets {
+				input <- arrival{b, time.Now().Add(-ago)}
+			}
+			go func() { done <- r.run(ctx, input) }()
+			time.Sleep(200 * time.Millisecond)
+			stop()
+			if err := <-done; err != context.Canceled {
+				t.Error(err)
+			}
+		}
+		holes := func() (n int) {
+			for _, h := range reported.holes {
+				n += bits.OnesCount64(h.mask)
+			}
+			return n
+		}
+		var packets [][]byte
+		for id := range 256 {
+			if id%3 != 1 {
+				packets = append(packets, original(id))
+			}
+		}
+		const missing = 85
+		for range 30 {
+			packets = append(packets, check())
+		}
+		feed(0, packets)
+		if r.dec.rows != 30 || holes() != missing-30 {
+			t.Fatalf("in time: %d equations, %d symbols asked for", r.dec.rows, holes())
+		}
+		feed(time.Second, [][]byte{check(), check()})
+		if r.dec.rows != 0 || holes() != missing || len(got) != 256-missing {
+			t.Fatalf("behind: %d equations, %d symbols asked for, %d there", r.dec.rows, holes(), len(got))
+		}
+		feed(time.Second, [][]byte{original(1)})
+		if holes() != missing-1 || !got[string(symbol(1))] {
+			t.Fatal("a symbol that came in late is not taken")
+		}
+		packets = nil
+		for range missing + 5 {
+			packets = append(packets, check())
+		}
+		feed(0, packets)
+		for id := range 256 {
+			if !got[string(symbol(id))] {
+				t.Fatalf("symbol %d has not been worked out", id)
+			}
+		}
+	})
+}

@@ -17,6 +17,7 @@ type rx struct {
 	got        [maxWindow / blockSize]uint64 // which symbols have arrived, by block
 	base, high int
 	track      arrivalTracker
+	behind     bool // no equations are kept
 	err        error
 
 	reported uint32 // the newest serial when the last report was sent
@@ -24,6 +25,9 @@ type rx struct {
 	last     time.Time
 	buf      []byte
 }
+
+// tooLate is how long a packet has waited to be decoded when decoding cannot keep up.
+const tooLate = 100 * time.Millisecond
 
 func newRx(path Path, deliver func([]byte) error) *rx {
 	return &rx{path: path, deliver: deliver, dec: new(slidingDecoder), track: newArrivalTracker(time.Now())}
@@ -64,6 +68,16 @@ func (r *rx) advance() {
 	r.dec.clearBefore(r.base - slidingMaxSpan)
 }
 
+// hurry makes the receiver do without checks while decoding cannot keep up: the sender then sends
+// again what is missing. Otherwise it would not recover. The more equations there are, the longer
+// each packet takes, and those there is no room for meanwhile are lost, which makes for more.
+func (r *rx) hurry(behind bool) {
+	if behind && !r.behind {
+		r.dec.forget()
+	}
+	r.behind = behind
+}
+
 // take handles one datagram of the engine.
 func (r *rx) take(b []byte, now time.Time) error {
 	if len(b) < engineHeader {
@@ -97,6 +111,9 @@ func (r *rx) take(b []byte, now time.Time) error {
 			return errFrame
 		}
 		r.high = max(r.high, end)
+		if r.behind {
+			return nil
+		}
 		r.dec.check(serial, end, span, sparse, r.base, padded(b[engineHeader:]), r.symbol)
 	default: // a probe
 		if len(b) < probeHeader {
@@ -200,6 +217,7 @@ func (r *rx) run(ctx context.Context, input <-chan arrival) error {
 				}
 			}
 		case in := <-input:
+			r.hurry(time.Since(in.at) >= tooLate)
 			before, known := r.track.last, r.track.loss >= 0
 			if err := r.take(in.data, in.at); err != nil {
 				return err

@@ -85,6 +85,14 @@ func (d *slidingDecoder) clearBefore(id int) {
 	}
 }
 
+// forget drops all equations. What is missing stays so.
+func (d *slidingDecoder) forget() {
+	for i := range d.cols {
+		d.cols[i].row = nil
+	}
+	d.rows = 0
+}
+
 func (d *slidingDecoder) col(i int) *slidingCol { return &d.cols[i%len(d.cols)] }
 
 func (d *slidingDecoder) original(id int, b []byte, deliver func(int, []byte)) {
