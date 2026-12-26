@@ -66,6 +66,11 @@ func startCore(t *testing.T, config string) *core.Instance {
 
 // startPair 起一个服务端和一个连它的客户端,extra 是两边 streamSettings 里另加的内容。
 func startPair(t *testing.T, password, extra string) (server, client *core.Instance) {
+	s, c := pairConfig(t, password, extra)
+	return startCore(t, s), startCore(t, c)
+}
+
+func pairConfig(t *testing.T, password, extra string) (server, client string) {
 	probe, err := gonet.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +80,7 @@ func startPair(t *testing.T, password, extra string) (server, client *core.Insta
 	c, hash := cert.MustGenerate(nil, cert.CommonName("www.example.com"), cert.DNSNames("www.example.com"))
 	certPEM, keyPEM := c.ToPEM()
 	pair, _ := json.Marshal(map[string][]string{"certificate": strings.Split(string(certPEM), "\n"), "key": strings.Split(string(keyPEM), "\n")})
-	server = startCore(t, fmt.Sprintf(testServer, port, pair, extra))
-	return server, startCore(t, fmt.Sprintf(testClient, port, hex.EncodeToString(hash[:]), password, extra))
+	return fmt.Sprintf(testServer, port, pair, extra), fmt.Sprintf(testClient, port, hex.EncodeToString(hash[:]), password, extra)
 }
 
 func echoTCP(t *testing.T) net.Destination {
@@ -201,6 +205,30 @@ func TestXwan(t *testing.T) {
 				if v := counter(server, name); v != size+udp {
 					t.Errorf("%s: %d, want %d", name, v, size+udp)
 				}
+			}
+		})
+	}
+}
+
+// 服务端重启后,客户端发一个包就知道旧连接没了,不用等 30 秒超时。
+func TestRestart(t *testing.T) {
+	for name, extra := range map[string]string{
+		"plain": "",
+		"quic":  `, "finalmask": {"udp": [{"type": "xwan", "settings": {"mode": "quic", "password": "p"}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			serverConfig, clientConfig := pairConfig(t, "secret", extra)
+			server, client, echo := startCore(t, serverConfig), startCore(t, clientConfig), echoTCP(t)
+			if err := tryTCP(client, echo, 1000); err != nil {
+				t.Fatal(err)
+			}
+			server.Close()
+			startCore(t, serverConfig)
+			begin := time.Now()
+			for tryTCP(client, echo, 1000) != nil && time.Since(begin) < 5*time.Second {
+			}
+			if took := time.Since(begin); took > 5*time.Second {
+				t.Errorf("took %v", took)
 			}
 		})
 	}

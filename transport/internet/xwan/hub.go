@@ -2,7 +2,9 @@ package xwan
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"io"
 	"net/http"
 	"time"
@@ -94,6 +96,22 @@ func (l *listener) serve(conn *quic.Conn) {
 	errors.LogDebug(context.Background(), conn.RemoteAddr(), " xwan connection ends: ", err)
 }
 
+// resetKey 由证书私钥和监听地址推出,重启前后不变:重启后客户端还往旧连接上发,凭它回的重置才认得出是真的,马上重连。
+// 每次随机的话客户端认不出,要等 30 秒空闲超时。
+func resetKey(config *tls.Config, addr net.Addr) *quic.StatelessResetKey {
+	for _, c := range config.Certificate {
+		if len(c.Key) > 0 {
+			mac := hmac.New(sha256.New, c.Key)
+			mac.Write([]byte("xwan stateless reset " + addr.String()))
+			key := quic.StatelessResetKey(mac.Sum(nil))
+			return &key
+		}
+	}
+	key := new(quic.StatelessResetKey)
+	common.Must2(rand.Read(key[:]))
+	return key
+}
+
 // Listen 只给 xwan 入站用:用户由它校验。
 func Listen(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
 	if address.Family().IsDomain() {
@@ -132,8 +150,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 		transport.Conn = engine.SendConn(udp)
 	}
 	if !params.DisableStatelessReset {
-		transport.StatelessResetKey = new(quic.StatelessResetKey)
-		common.Must2(rand.Read(transport.StatelessResetKey[:]))
+		transport.StatelessResetKey = resetKey(tlsConfig, addr)
 	}
 	conf := quicConfig(params)
 	conf.AssumePeerMaxDatagramFrameSize = hysteria.MaxDatagramFrameSize
