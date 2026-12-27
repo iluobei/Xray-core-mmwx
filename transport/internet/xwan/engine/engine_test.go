@@ -203,6 +203,31 @@ func TestWriterGoesOnSoon(t *testing.T) {
 	t.Fatal("a write still waits after 64 KiB have gone out")
 }
 
+// TestLateFill: a packet that comes late and fills the last hole is reported, though the newest
+// serial has been reported before; a copy of it is not.
+func TestLateFill(t *testing.T) {
+	start := time.Now()
+	r := newRx(discard{}, func([]byte) error { return nil })
+	take := func(serial uint32, id int, after time.Duration) {
+		b := make([]byte, engineHeader, maxDatagram)
+		putOriginal(b, serial, id)
+		if err := r.take(append(b, 1), start.Add(after)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	take(2, 1, 0)
+	r.report(start)
+	take(1, 0, time.Millisecond)
+	if r.base != 2 || r.interval(start.Add(time.Millisecond)) == 0 {
+		t.Errorf("base %d, and no report is due", r.base)
+	}
+	r.report(start.Add(24 * time.Millisecond))
+	take(1, 0, 25*time.Millisecond)
+	if wait := r.interval(start.Add(25 * time.Millisecond)); wait != 0 {
+		t.Errorf("another report is due after %v", wait)
+	}
+}
+
 // TestFallingBehind holds what the decoder does when packets wait too long for it: it takes the
 // symbols as they come, asks for the others, and goes back to working them out later.
 func TestFallingBehind(t *testing.T) {
