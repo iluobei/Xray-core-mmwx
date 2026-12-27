@@ -74,7 +74,7 @@ func QUICConfig() *quic.Config {
 		MaxConnectionReceiveWindow:     20 << 20,
 		MaxIncomingStreams:             1024,
 		MaxIdleTimeout:                 30 * time.Second,
-		KeepAlivePeriod:                10 * time.Second,
+		KeepAlivePeriod:                15 * time.Second, // a phone's radio must get to rest
 		// A NAT may give the client another port at any time. The path manager would then
 		// forget our congestion control and the packet size.
 		DisablePathManager: true,

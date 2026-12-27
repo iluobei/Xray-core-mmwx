@@ -21,7 +21,6 @@ type rx struct {
 	err        error
 
 	reported uint32 // the newest serial when the last report was sent
-	repeats  int    // reports since then
 	last     time.Time
 	buf      []byte
 }
@@ -160,10 +159,7 @@ func (r *rx) report(now time.Time) error {
 		pad += minPad
 	}
 	r.buf = rep.encode(r.buf, pad)
-	if r.reported != r.track.latest {
-		r.reported, r.repeats = r.track.latest, 0
-	}
-	r.last, r.repeats = now, r.repeats+1
+	r.last, r.reported = now, r.track.latest
 	return r.path.SendDatagram(r.buf)
 }
 
@@ -172,8 +168,8 @@ func (r *rx) interval(now time.Time) time.Duration {
 	open := r.high > r.base
 	if r.track.latest == r.reported {
 		switch quiet := now.Sub(r.track.last); {
-		case !open && r.repeats >= 3:
-			return 0 // the sender asks if it has missed them all
+		case !open:
+			return 0 // the sender asks if it has missed the last one
 		case quiet < 4*time.Second:
 			return 20 * time.Millisecond
 		case quiet < 12*time.Second:

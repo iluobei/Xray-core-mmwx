@@ -373,7 +373,7 @@ func TestSmallMessages(t *testing.T) {
 			say()
 			time.Sleep(3 * time.Second)
 		}
-		if n := (l.server.sent() + l.client.sent() - before) / 20; n > 28 {
+		if n := (l.server.sent() + l.client.sent() - before) / 20; n > 22 {
 			t.Errorf("%d packets for a small message and its answer", n)
 		}
 		s.Write([]byte("hello"))
