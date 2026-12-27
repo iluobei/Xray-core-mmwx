@@ -82,6 +82,7 @@ type tx struct {
 	resumed   time.Time // when something was last sent with nothing unconfirmed
 	sent      time.Time
 	small     bool      // that was a small packet
+	probes    int       // sent since anything else was
 	dry       time.Time // since when there has been no new data; zero: there is some
 	idleSince time.Time // since when there has been nothing to send at all
 	idle      time.Duration
@@ -132,6 +133,7 @@ func (t *tx) sendSymbol(id int) error {
 		return err
 	}
 	t.packet(n)
+	t.probes = 0
 	s.serial, s.at, b.serial = t.serial, t.sent, t.serial
 	return nil
 }
@@ -165,6 +167,7 @@ func (t *tx) sendCheck(end, span int, sparse bool) error {
 		return err
 	}
 	t.packet(engineHeader + n)
+	t.probes = 0
 	return nil
 }
 
@@ -178,6 +181,7 @@ func (t *tx) sendProbe() error {
 		return err
 	}
 	t.packet(len(b))
+	t.probes++
 	return nil
 }
 
@@ -461,11 +465,11 @@ func (t *tx) follow(loss, run int) {
 	t.runAvg += (float64(run) - t.runAvg) * gain
 }
 
-// silent tells whether the receiver should have been heard from by now. Until it is, nothing
-// but probes is sent.
-func (t *tx) silent(now time.Time) bool {
+// silence is for how long nothing has come from the receiver, 0 while that is no wonder. Until
+// something does, nothing but probes is sent.
+func (t *tx) silence(now time.Time) time.Duration {
 	if t.next == t.base {
-		return false
+		return 0
 	}
 	least, _, _ := t.path.RTT()
 	limit := clampDur(least/4, 145*time.Millisecond, 180*time.Millisecond)
@@ -481,7 +485,10 @@ func (t *tx) silent(now time.Time) bool {
 			last = at
 		}
 	}
-	return now.Sub(last) > limit
+	if d := now.Sub(last); d > limit {
+		return d
+	}
+	return 0
 }
 
 func (t *tx) run(ctx context.Context, reports <-chan []byte) error {
@@ -514,7 +521,8 @@ func (t *tx) run(ctx context.Context, reports <-chan []byte) error {
 		}
 
 		now := time.Now()
-		silent := t.silent(now)
+		silence := t.silence(now)
+		silent := silence > 0
 		full := t.next-t.base >= t.window
 		more := !full && t.box.waiting()
 		if !more && !full && t.dry.IsZero() {
@@ -554,10 +562,14 @@ func (t *tx) run(ctx context.Context, reports <-chan []byte) error {
 			if t.next > t.base {
 				least, _, _ := t.path.RTT()
 				every := clampDur(least/10, 25*time.Millisecond, 50*time.Millisecond)
-				if silent {
-					every = 75 * time.Millisecond
+				if silent { // the receiver may be gone for good
+					every = clampDur(silence/32, 75*time.Millisecond, time.Second)
 				} else if t.state.loss >= 200 {
 					every = 15 * time.Millisecond
+				} else if !full {
+					// The first probe shows whether the end has got lost. More only make up for
+					// its own loss, and the receiver answers each: that adds up over small messages.
+					every <<= min(t.probes, 4)
 				}
 				due := every - now.Sub(t.sent)
 				if due <= 0 {

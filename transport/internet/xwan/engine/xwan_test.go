@@ -350,6 +350,43 @@ func TestIdle(t *testing.T) {
 	})
 }
 
+// Phones get small messages all day: each must not cost many packets, and neither must a client
+// that has gone without a word.
+func TestSmallMessages(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		l := serve(t, &Server{Authenticate: right, HandleTCP: origin(t)}, 0, 160*time.Millisecond, 100e6)
+		c := l.dial(t, ClientConfig{})
+		s, err := c.Dial(context.Background(), "echo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		say := func() {
+			s.Write([]byte("hello"))
+			if _, err := io.ReadFull(s, make([]byte, 5)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		say()
+		time.Sleep(10 * time.Second)
+		before := l.server.sent() + l.client.sent()
+		for range 20 {
+			say()
+			time.Sleep(3 * time.Second)
+		}
+		if n := (l.server.sent() + l.client.sent() - before) / 20; n > 28 {
+			t.Errorf("%d packets for a small message and its answer", n)
+		}
+		s.Write([]byte("hello"))
+		time.Sleep(100 * time.Millisecond)
+		l.server.setLoss(1)
+		before = l.server.sent()
+		time.Sleep(time.Minute)
+		if n := l.server.sent() - before; n > 150 {
+			t.Errorf("%d packets to a client that is gone", n)
+		}
+	})
+}
+
 // The path is gone for four seconds in the middle of a transfer.
 func TestOutage(t *testing.T) {
 	bubble(t, func(t *testing.T) {
