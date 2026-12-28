@@ -142,12 +142,10 @@ func (*pacer) MaybeExitSlowStart()                                           {}
 func (*pacer) InSlowStart() bool                                             { return false }
 func (*pacer) InRecovery() bool                                              { return false }
 
-// steer hands the sending rate of a connection to a new controller. given is the configured
-// rate, 0 if there is none.
-func steer(c *quic.Conn, given int64) (*autoRate, *pacer) {
+// newStreamPacer prepares the controller for the reliable sender.
+func newStreamPacer(c *quic.Conn, given int64) (*autoRate, *pacer) {
 	a := newAutoRate(newForwardClock(), func() time.Duration { return c.ConnectionStats().MinRTT })
 	a.given = float64(wireRate(min(given, autoMax)))
 	p := &pacer{pilot: a, mtu: 1200, room: make(chan struct{}, 1)}
-	c.SetCongestionControl(p)
 	return a, p
 }

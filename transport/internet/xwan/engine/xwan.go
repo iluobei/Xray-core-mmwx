@@ -118,11 +118,12 @@ type Server struct {
 
 type serverSession struct {
 	*Server
-	conn *quic.Conn
-	mu   sync.Mutex
-	user any
-	box  *outbox // nil until the client is authenticated
-	udp  *udpMux
+	conn         *quic.Conn
+	mu           sync.Mutex
+	user         any
+	pendingPacer *pacer  // installed at the first stream, under mu
+	box          *outbox // nil until the client is authenticated
+	udp          *udpMux
 
 	begun [1024]uint64           // at stream number modulo 1024: the last one that has begun, + 1
 	early map[uint64]*ServerConn // those whose stream has not come
@@ -178,7 +179,15 @@ func (h *serverSession) start(rate int64, window, first uint64, who memoryKey) {
 	if h.Rate > 0 && (rate == 0 || h.Rate < rate) {
 		rate = h.Rate
 	}
-	pilot, pace := steer(h.conn, rate)
+	pilot, pace := newStreamPacer(h.conn, rate)
+	// Pure UDP uses QUIC datagrams. It never starts the reliable sender or
+	// feeds its rate estimator, so leave QUIC's ACK-based control in charge
+	// until the first stream. Explicit rate settings keep their original path.
+	if rate == 0 && h.HandleUDP != nil {
+		h.pendingPacer = pace
+	} else {
+		h.conn.SetCongestionControl(pace)
+	}
 	h.box = newOutbox(window, first)
 	stats := h.Stats
 	if stats == nil {
@@ -326,6 +335,11 @@ func (h *serverSession) request(b []byte) {
 
 // begin starts to serve a connection. Its stream follows with attach.
 func (h *serverSession) begin(id uint64, addr string) *ServerConn {
+	if h.pendingPacer != nil {
+		h.box.other.Store(0) // prior UDP was already paced by QUIC
+		h.conn.SetCongestionControl(h.pendingPacer)
+		h.pendingPacer = nil
+	}
 	last := &h.begun[id%uint64(len(h.begun))]
 	*last = max(*last, id+1)
 	c := &ServerConn{Addr: addr, conn: h.conn, came: make(chan struct{})}
