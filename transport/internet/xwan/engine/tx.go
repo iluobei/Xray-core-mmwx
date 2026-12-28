@@ -344,7 +344,7 @@ func (t *tx) take(msg []byte) error {
 	if r.loss < 0 {
 		r.loss, r.run = t.state.loss, t.state.run
 	}
-	t.rate.observe(r.echo, r.arrival, r.total)
+	t.rate.observe(r.echo, r.arrival, r.total, r.loss <= 0 && len(r.holes) == 0)
 	r.loss = min(r.loss, int(t.rate.loss.Load()))
 	t.state = r
 	t.follow(r.loss, r.run)

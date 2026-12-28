@@ -112,6 +112,11 @@ type autoRate struct {
 	keeps   bool     // that rate is kept for the time being
 	lost    float64  // the loss until then
 
+	// A short-path startup gain lasts at most one feedback interval. It is
+	// independent of the normal rate, which continues to follow delivery.
+	quickBase  int64
+	quickUntil uint32
+
 	flight uint32        // when the first report since the start came, sender's clock
 	sway   [2]autoLevel  // at the start: what was sent at the lower rate and at the higher one
 	own    autoLevel     // recent loss without a queue
@@ -182,6 +187,9 @@ func (a *autoRate) start(t time.Time, rtt time.Duration) {
 // goes up and down instead, for a loop longer: a loss that comes from sending too much does so
 // with it.
 func (a *autoRate) current() int64 {
+	if a.quickBase != 0 && int32(a.now()-a.quickUntil) >= 0 {
+		a.endQuick()
+	}
 	if a.base == 0 {
 		return a.rate.Load()
 	}
@@ -218,11 +226,53 @@ func (a *autoRate) mark(i int) *autoMark { return &a.marks[(a.n-1-i)&127] }
 
 func (a *autoRate) now() uint32 { return uint32(time.Since(a.started).Microseconds()) }
 
-func (a *autoRate) observe(id, us, total uint32) {
-	extra, ok := a.clock.observe(id, us, total)
-	if !ok {
+// endQuick withdraws only the extra startup gain. A fresh report must earn it
+// again. No extension on silence, a stale echo, an idle sender or a queue.
+func (a *autoRate) endQuick() {
+	if a.quickBase != 0 {
+		a.rate.Store(min(a.quickBase, a.rate.Load()))
+		a.quickBase = 0
+	}
+}
+
+func (a *autoRate) quickStart(prev, m *autoMark, rtt time.Duration) {
+	if a.given != 0 || a.known != 0 || a.base == 0 || rtt <= 0 || 2*rtt >= autoLoop ||
+		a.since > 5*autoLoop || a.boost != autoGrow || a.wait != 0 || a.dip != 0 || a.capFor != 0 || a.capEnd > a.since ||
+		a.debt > 0 || max(prev.queue, m.queue) > autoTarget/3 {
 		return
 	}
+	left, came := m.left-prev.left, m.came-prev.came
+	sent, got := m.sent-prev.sent, m.got-prev.got
+	span := max(left, came)
+	if min(left, came) < 10_000 || span >= uint32(autoGap.Microseconds()) ||
+		m.idle-prev.idle > left/8 || sent < 32*autoPacket || got != sent {
+		return
+	}
+	now := a.now()
+	if now-m.left >= uint32(autoGap.Microseconds()) {
+		return
+	}
+	// The slower clock bounds delivery even if several reports came at once.
+	// Use only this clean interval, never credit saved up across a stall.
+	delivered := float64(got) * 8e6 / float64(span)
+	period := max(24*time.Millisecond, 2*rtt)
+	gain := min(1.75, math.Exp2(float64(min(left, came))/float64(period.Microseconds())))
+	base := a.rate.Load()
+	if next := min(autoMax, delivered*gain); next > float64(base) {
+		a.quickBase, a.quickUntil = base, now+uint32(autoGap.Microseconds())
+		a.set(next)
+	}
+}
+
+func (a *autoRate) observe(id, us, total uint32, clean bool) {
+	extra, ok := a.clock.observe(id, us, total)
+	if !ok {
+		if !clean {
+			a.endQuick()
+		}
+		return
+	}
+	a.endQuick()
 	st := *a.clock.stamp(id)
 	if a.flight == 0 && int32(st.us-a.began) < 0 {
 		return // it is about what was sent before the start
@@ -244,7 +294,8 @@ func (a *autoRate) observe(id, us, total uint32) {
 	step := time.Duration(us-prev.came) * time.Microsecond
 	a.since += step
 	still := max(autoGap, a.base/6) // on a long path one lost report leaves a gap of 72 ms
-	loop := max(a.minRTT(), autoLoop)
+	rtt := a.minRTT()
+	loop := max(rtt, autoLoop)
 	span := uint32(max(loop/2, 50*time.Millisecond).Microseconds())
 	calmSpan := uint32(max(2*loop, 250*time.Millisecond).Microseconds())
 	first := 0
@@ -311,7 +362,13 @@ func (a *autoRate) observe(id, us, total uint32) {
 	if m.idle-f.idle > (m.left-f.left)/8 {
 		// The application had less to send than the path carries, which says nothing about the path.
 		a.best[0] = max(a.best[0], a.delivered(f, &m))
+		canGrow := clean && !over && queue <= autoTarget/3 && a.dip == 0
 		a.pause(us, step, loop)
+		// A preceding idle interval can keep the long sample application
+		// limited despite a full flight since the last report.
+		if canGrow {
+			a.quickStart(&prev, &m, rtt)
+		}
 		return
 	}
 	a.examine(f, &m, in, over, float64(m.got-prev.got) < float64(m.sent-prev.sent)*(1-a.pathLoss()), step, loop)
@@ -404,6 +461,9 @@ func (a *autoRate) observe(id, us, total uint32) {
 	}
 	a.set(rate)
 	a.peak.Store(int64(max(float64(a.rate.Load()), float64(a.peak.Load())*math.Pow(2, -step.Seconds()/loop.Seconds()))))
+	if clean && !over && !letOut && !deep && queue <= autoTarget/3 {
+		a.quickStart(&prev, &m, rtt)
+	}
 }
 
 // pause leaves the rate as it is while the application does not use it.
@@ -426,6 +486,7 @@ func (a *autoRate) pause(us uint32, step, loop time.Duration) {
 // doubles from what has come through so far. After a long time the path may be another. That
 // is a start too, from half of what the path carried.
 func (a *autoRate) begin(idle time.Duration) {
+	a.endQuick()
 	if idle < a.base {
 		return
 	}
