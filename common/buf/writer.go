@@ -18,6 +18,16 @@ type BufferToBytesWriter struct {
 	cache   [][]byte
 }
 
+// Write counts direct writes, including BufferedWriter flushes. NewWriter
+// unwraps the connection, so WriteMultiBuffer counts its own writes to w.Writer.
+func (w *BufferToBytesWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if w.counter != nil {
+		w.counter.Add(int64(n))
+	}
+	return n, err
+}
+
 // WriteMultiBuffer implements Writer. This method takes ownership of the given buffer.
 func (w *BufferToBytesWriter) WriteMultiBuffer(mb MultiBuffer) error {
 	defer ReleaseMulti(mb)
