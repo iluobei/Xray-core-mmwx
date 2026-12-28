@@ -23,7 +23,6 @@ import (
 	sessionctx "github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/singbridge"
 	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -217,7 +216,7 @@ func (s *session) handleNewStream(ctx context.Context, st *stream, br *buf.Buffe
 		return err
 	}
 
-	go s.pumpDownlink(st.sid, l)
+	go s.pumpDownlink(st)
 	return nil
 }
 
@@ -248,14 +247,15 @@ func (s *session) handleFirstUDPFrame(ctx context.Context, st *stream, br *buf.B
 		st.up = newUplinkQueue()
 		go s.writeUplink(st)
 
-		go s.pumpDownlink(st.sid, link)
+		go s.pumpDownlink(st)
 		return nil
 	}
 
 	return nil
 }
 
-func (s *session) pumpDownlink(sid uint32, link *transport.Link) {
+func (s *session) pumpDownlink(st *stream) {
+	sid, link := st.sid, st.link
 	defer func() {
 		s.streamsMu.Lock()
 		st := s.streams[sid]
@@ -277,7 +277,7 @@ func (s *session) pumpDownlink(sid uint32, link *transport.Link) {
 			break
 		}
 
-		if err := s.sendStreamData(sid, mb, 0); err != nil {
+		if err := s.sendLinkData(st, mb); err != nil {
 			return
 		}
 	}
@@ -419,6 +419,21 @@ func (s *session) sendFrame(f *frame) error {
 		return err
 	}
 	return s.fw.flush()
+}
+
+// Xray 的 raw UDP 每条 PSH 就是一个数据报，没有内层长度字段。
+// pipe 可以一次交付多包，须按原 Buffer 边界分别发。标准 UoT 仍走 udpDownlink。
+func (s *session) sendLinkData(st *stream, data buf.MultiBuffer) error {
+	if st.udpTarget == nil {
+		return s.sendStreamData(st.sid, data, s.nextPaddingIndex())
+	}
+	for i := range data {
+		if err := s.sendStreamData(st.sid, data[i:i+1:i+1], s.nextPaddingIndex()); err != nil {
+			buf.ReleaseMulti(data[i+1:])
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *session) sendStreamData(sid uint32, data buf.MultiBuffer, packetIndex uint32) error {

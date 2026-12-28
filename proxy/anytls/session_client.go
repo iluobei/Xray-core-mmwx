@@ -127,6 +127,9 @@ func (s *session) openStream(ctx context.Context, target net.Destination, link *
 
 	sid := s.nextSID.Add(1) - 1
 	st := newStream(sid, link)
+	if target.Network == net.Network_UDP {
+		st.udpTarget = &target
+	}
 	s.streamsMu.Lock()
 	if s.isClosed() {
 		s.streamsMu.Unlock()
@@ -233,18 +236,7 @@ func (st *stream) pumpUplink(s *session) {
 		if err != nil {
 			break
 		}
-		var pktIndex uint32
-		s.schemeMu.RLock()
-		scheme := s.paddingScheme
-		s.schemeMu.RUnlock()
-
-		if scheme != nil && s.pktCounter.Load() < scheme.stop {
-			pktIndex = s.pktCounter.Add(1) - 1
-		} else {
-			pktIndex = 0
-		}
-
-		if sendErr := s.sendStreamData(st.sid, mb, pktIndex); sendErr != nil {
+		if sendErr := s.sendLinkData(st, mb); sendErr != nil {
 			errors.LogDebug(context.Background(), "anytls: writePacketWithPadding error=", sendErr)
 			_ = s.sendFrame(newFrame(cmdFIN, st.sid))
 			s.close(sendErr)
@@ -252,4 +244,17 @@ func (st *stream) pumpUplink(s *session) {
 		}
 
 	}
+}
+
+func (s *session) nextPaddingIndex() uint32 {
+	if !s.isClient {
+		return 0
+	}
+	s.schemeMu.RLock()
+	scheme := s.paddingScheme
+	s.schemeMu.RUnlock()
+	if scheme != nil && s.pktCounter.Load() < scheme.stop {
+		return s.pktCounter.Add(1) - 1
+	}
+	return 0
 }
