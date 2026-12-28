@@ -336,6 +336,10 @@ func (s *arqSession) applyAck(unackSeq uint32, window uint16, pure bool) {
 			s.slowStartDelayCheck(sample, unackSeq)
 		}
 		s.sndUnack = unackSeq
+		if s.sndUnack == s.sndNext {
+			// 全部确认后重传循环会休眠，不能再等它清除上轮的补发限流。
+			s.repairBacklog = false
+		}
 		s.dupSince = 0
 		if s.recovering && unackSeq > s.recoverSeq {
 			s.recovering = false // 进入恢复时在途的段都确认完了
