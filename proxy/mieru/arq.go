@@ -533,7 +533,9 @@ func (s *arqSession) peerBuffered() uint32 {
 // extraHoles 缺口之外还丢了几个段(估计):缺口后面早该到了的段(最后一次发出早于最近一次确认前
 // 一个多往返)减去对端窗口里看得出已经存下的。对端窗口不随乱序缩小时返回 0。调用方持 sndMu。
 func (s *arqSession) extraHoles() int {
-	if !s.peerShrinks {
+	// 定时器等候期间最后一个 ACK 可能已清空窗口。用无符号距离判断，
+	// 否则空窗从 sndUnack+1 扫到 sndNext 要持锁绕完一圈。
+	if !s.peerShrinks || s.sndNext-s.sndUnack <= 1 {
 		return 0
 	}
 	rtt := s.rttOrDefault() // 丢包很重时可能一直没有干净的往返时间样本
