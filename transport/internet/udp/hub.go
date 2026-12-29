@@ -18,6 +18,11 @@ func HubCapacity(capacity int) HubOption {
 	}
 }
 
+// HubReadBuffer requests a larger kernel queue for bursty datagrams.
+func HubReadBuffer(size int) HubOption {
+	return func(h *Hub) { h.readBuffer = size }
+}
+
 func HubReceiveOriginalDestination(r bool) HubOption {
 	return func(h *Hub) {
 		h.recvOrigDest = r
@@ -29,6 +34,7 @@ type Hub struct {
 	udpConn      *net.UDPConn
 	cache        chan *udp.Packet
 	capacity     int
+	readBuffer   int
 	recvOrigDest bool
 }
 
@@ -69,6 +75,10 @@ func ListenUDP(ctx context.Context, address net.Address, port net.Port, streamSe
 
 	errors.LogInfo(ctx, "listening UDP on ", address, ":", port)
 	hub.udpConn, _ = hub.conn.(*net.UDPConn)
+	// Leave wrapped listeners and explicit socket options to their owner.
+	if hub.readBuffer > 0 && hub.udpConn != nil && streamSettings.FinalMask == nil && len(sockopt.GetCustomSockopt()) == 0 {
+		growReadBuffer(hub.udpConn, hub.readBuffer)
+	}
 	hub.cache = make(chan *udp.Packet, hub.capacity)
 
 	go hub.start()

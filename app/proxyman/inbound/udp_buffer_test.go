@@ -6,6 +6,7 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/mieru"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -43,5 +44,16 @@ func TestMieruAsksForLargerUDPBuffer(t *testing.T) {
 	got := udpConnBufferSize(&mieru.Server{})
 	if got < 200*1400 {
 		t.Fatalf("mieru 的待读缓冲 = %d 字节,至少要放得下 200 个满载的包", got)
+	}
+}
+
+func TestMieruHubBurstOptIn(t *testing.T) {
+	for _, p := range []proxy.Inbound{plainInbound{}, sizedInbound{n: defaultUDPConnBuffer}} {
+		if len(udpHubOptions(p)) != 0 {
+			t.Fatal("unexpected change to a default UDP listener")
+		}
+	}
+	if len(udpHubOptions(&mieru.Server{})) == 0 {
+		t.Fatal("Mieru must opt in to upstream receive buffers")
 	}
 }

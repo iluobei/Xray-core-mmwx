@@ -32,3 +32,18 @@ func RetrieveOriginalDest(oob []byte) net.Destination {
 func ReadUDPMsg(conn *net.UDPConn, payload []byte, oob []byte) (int, int, int, *net.UDPAddr, error) {
 	return conn.ReadMsgUDP(payload, oob)
 }
+
+// The kernel enforces rmem_max and accounts for socket overhead. A best-effort
+// request must not replace a larger default or make listener startup fail.
+func growReadBuffer(c *net.UDPConn, size int) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = raw.Control(func(fd uintptr) {
+		current, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
+		if err == nil && current < size {
+			_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, size)
+		}
+	})
+}

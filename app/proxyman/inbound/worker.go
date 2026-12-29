@@ -461,10 +461,20 @@ func (w *udpWorker) clean() error {
 	return nil
 }
 
+// The socket and the shared hub are upstream of the per-source pipe. A burst
+// can be lost at either queue even when the pipe is empty. Only inbounds that
+// opt in to a larger pipe (Mieru) need the extra headroom.
+func udpHubOptions(p proxy.Inbound) []udp.HubOption {
+	if n := udpConnBufferSize(p); n > defaultUDPConnBuffer {
+		return []udp.HubOption{udp.HubCapacity(1024), udp.HubReadBuffer(int(n))}
+	}
+	return nil
+}
+
 func (w *udpWorker) Start() error {
 	w.activeConn = make(map[connID]*udpConn, 16)
 	ctx := context.Background()
-	h, err := udp.ListenUDP(ctx, w.address, w.port, w.stream, udp.HubCapacity(256))
+	h, err := udp.ListenUDP(ctx, w.address, w.port, w.stream, udpHubOptions(w.proxy)...)
 	if err != nil {
 		return err
 	}
