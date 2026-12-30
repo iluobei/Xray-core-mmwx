@@ -184,3 +184,39 @@ func TestHistorySlotEveryCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundedRowReuse(t *testing.T) {
+	var d slidingDecoder
+	var rows [savedRows + 4]*slidingRow
+	for i := range rows {
+		p := d.equation(i, 8, []byte{7}, nil)
+		p.coef[5] = 99
+		p.coef = p.coef[4:]
+		rows[i] = p
+	}
+	for _, p := range rows {
+		d.discard(p)
+	}
+	if d.saved != savedRows {
+		t.Fatal("unbounded equation cache")
+	}
+	if n := testing.AllocsPerRun(100, func() {
+		p := d.equation(1, 16, nil, nil)
+		for _, v := range p.coef {
+			if v != 0 {
+				t.Fatal("stale coefficient")
+			}
+		}
+		if p.data != nil || p.packet != nil || p.spare != nil {
+			t.Fatal("retained row data")
+		}
+		d.discard(p)
+	}); n != 0 {
+		t.Fatalf("small rows allocate %g times", n)
+	}
+	p := d.equation(0, slidingMaxSpan, nil, nil)
+	d.discard(p)
+	if d.free.coef != nil {
+		t.Fatal("kept a long coefficient vector")
+	}
+}

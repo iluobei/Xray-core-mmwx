@@ -2,6 +2,7 @@ package quic
 
 import (
 	"context"
+	"runtime"
 	"sync"
 
 	"github.com/apernet/quic-go/internal/utils"
@@ -19,10 +20,12 @@ type datagramQueue struct {
 	sendQueue ringbuffer.RingBuffer[*wire.DatagramFrame]
 	sent      chan struct{} // used to notify Add that a datagram was dequeued
 
-	rcvMx    sync.Mutex
-	rcvQueue ringbuffer.RingBuffer[[]byte]
-	alloc    func(int) []byte
-	rcvd     chan struct{} // used to notify Receive that a new datagram was received
+	rcvMx       sync.Mutex
+	yieldOnFull bool
+	yielded     bool
+	rcvQueue    ringbuffer.RingBuffer[[]byte]
+	alloc       func(int) []byte
+	rcvd        chan struct{} // used to notify Receive that a new datagram was received
 
 	closeErr error
 	closed   chan struct{}
@@ -94,10 +97,30 @@ func (h *datagramQueue) Pop() {
 	}
 }
 
+// EnableDatagramReceiveYield gives an active consumer a chance to drain a
+// burst on a single CPU before dropping a datagram. It does not wait for
+// a read or increase the queue capacity.
+func (c *Conn) EnableDatagramReceiveYield() {
+	if q := c.datagramQueue; q != nil {
+		q.rcvMx.Lock()
+		q.yieldOnFull = true
+		q.rcvMx.Unlock()
+	}
+}
+
 // HandleDatagramFrame handles a received DATAGRAM frame.
 func (h *datagramQueue) HandleDatagramFrame(f *wire.DatagramFrame) {
 	var queued bool
 	h.rcvMx.Lock()
+	// The connection loop is the only producer. Drop the mutex before
+	// yielding and recheck capacity afterwards. Without reader progress
+	// a full queue only yields once, even if more packets keep arriving.
+	if h.rcvQueue.Len() == maxDatagramRcvQueueLen && h.yieldOnFull && !h.yielded {
+		h.yielded = true
+		h.rcvMx.Unlock()
+		runtime.Gosched()
+		h.rcvMx.Lock()
+	}
 	if h.rcvQueue.Len() < maxDatagramRcvQueueLen {
 		n := len(f.Data)
 		var data []byte
@@ -127,6 +150,7 @@ func (h *datagramQueue) Receive(ctx context.Context) ([]byte, error) {
 		h.rcvMx.Lock()
 		if !h.rcvQueue.Empty() {
 			data := h.rcvQueue.PopFront()
+			h.yielded = false
 			h.rcvMx.Unlock()
 			return data, nil
 		}

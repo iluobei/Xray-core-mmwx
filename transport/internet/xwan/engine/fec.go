@@ -45,15 +45,48 @@ type slidingHistEntry struct {
 // column lo+i is data. The last coefficient belongs to the newest symbol, the pivot. It is
 // 1, and no other row has that symbol.
 type slidingRow struct {
+	small  [24]byte // most losses leave only a few unknowns
+	spare  *slidingRow
 	lo     int
 	coef   []byte
 	data   []byte
 	packet *[maxDatagram]byte // privately owned until solved or discarded
 }
 
-func (p *slidingRow) discard() {
-	if p != nil && p.packet != nil {
+// Keep at most 32 small row headers per decoder. Payloads and long
+// coefficient vectors never enter this list. Rows can outlive many reports.
+const savedRows = 32
+
+func (d *slidingDecoder) equation(lo, n int, payload []byte, packet *[maxDatagram]byte) *slidingRow {
+	p := d.free
+	if p != nil {
+		d.free = p.spare
+		d.saved--
+		p.spare = nil
+	} else {
+		p = new(slidingRow)
+	}
+	p.lo, p.data, p.packet = lo, payload, packet
+	if n <= len(p.small) {
+		p.coef = p.small[:n]
+		clear(p.coef)
+	} else {
+		p.coef = make([]byte, n)
+	}
+	return p
+}
+func (d *slidingDecoder) discard(p *slidingRow) {
+	if p == nil {
+		return
+	}
+	if p.packet != nil {
 		receivePackets.Put(p.packet)
+	}
+	if d.saved < savedRows {
+		p.packet, p.data, p.coef = nil, nil, nil
+		p.spare = d.free
+		d.free = p
+		d.saved++
 	}
 }
 
@@ -75,6 +108,8 @@ type gfTerm struct {
 // and rows are dense over these columns. Coefficients are worked out before any payload is
 // touched, so an equation that brings nothing new costs next to nothing.
 type slidingDecoder struct {
+	free    *slidingRow
+	saved   int
 	history []slidingHistEntry
 	recycle bool // only for owned storage with a bounded lifetime
 	cols    [maxWindow / columnPage]*[columnPage]slidingCol
@@ -118,7 +153,7 @@ func (d *slidingDecoder) forget() {
 	for _, page := range d.cols {
 		if page != nil {
 			for i := range page {
-				page[i].row.discard()
+				d.discard(page[i].row)
 				page[i].row = nil
 			}
 		}
@@ -185,7 +220,7 @@ func (d *slidingDecoder) originalPacket(id int, b []byte, packet *[maxDatagram]b
 		d.rows--
 		d.terms = append(d.terms[:0], gfTerm{b, 1})
 		d.insert(r.lo, r.coef[:len(r.coef)-1], r.data, deliver)
-		r.discard()
+		d.discard(r)
 		return
 	}
 	d.substitute(col, b, deliver)
@@ -218,6 +253,8 @@ func (d *slidingDecoder) settle(i int, p *slidingRow, deliver func(int, []byte))
 		c.row = nil
 		d.rows--
 		d.solved(c.id, p.data, p.packet, deliver)
+		p.packet = nil // history owns this packet now
+		d.discard(p)
 	}
 }
 
@@ -333,7 +370,7 @@ func (d *slidingDecoder) insert(lo int, coef, data []byte, deliver func(int, []b
 		d.solved(d.col(lo).id, payload, packet, deliver)
 		return
 	}
-	e := &slidingRow{lo: lo, coef: make([]byte, len(coef)), data: payload, packet: packet}
+	e := d.equation(lo, len(coef), payload, packet)
 	d.gf.addCoef(e.coef, coef, f)
 	pivot := lo + len(coef) - 1
 	for i := pivot + 1; i < d.next; i++ {
@@ -343,7 +380,15 @@ func (d *slidingDecoder) insert(lo int, coef, data []byte, deliver func(int, []b
 		}
 		c := p.coef[pivot-p.lo]
 		if e.lo < p.lo {
-			p.coef = append(make([]byte, p.lo-e.lo, p.lo-e.lo+len(p.coef)), p.coef...)
+			prefix := p.lo - e.lo
+			if n := prefix + len(p.coef); n <= len(p.small) {
+				// The slice may have been shortened by settle. copy supports overlap.
+				copy(p.small[prefix:n], p.coef)
+				clear(p.small[:prefix])
+				p.coef = p.small[:n]
+			} else {
+				p.coef = append(make([]byte, prefix, n), p.coef...)
+			}
 			p.lo = e.lo
 		}
 		d.gf.addCoef(p.coef[e.lo-p.lo:], e.coef, c)
@@ -357,7 +402,7 @@ func (d *slidingDecoder) insert(lo int, coef, data []byte, deliver func(int, []b
 		// would lose its repairs as fast as they arrive.
 		for i := d.next - 1; ; i-- {
 			if c := d.col(i); c.row != nil {
-				c.row.discard()
+				d.discard(c.row)
 				c.row = nil
 				d.rows--
 				return

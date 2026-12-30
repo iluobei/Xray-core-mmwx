@@ -30,9 +30,10 @@ func (a Addr) String() string { return string(a) }
 //	[8]    how many there are
 //	varint length of the address, the address, the data
 type udpMux struct {
-	send   func([]byte) error
-	accept func(*PacketConn) // for a session the other end begins; nil: there are none
-	idle   time.Duration     // after which such a session ends
+	fragments udpBudget
+	send      func([]byte) error
+	accept    func(*PacketConn) // for a session the other end begins; nil: there are none
+	idle      time.Duration     // after which such a session ends
 
 	mu       sync.Mutex
 	sessions map[uint32]*PacketConn
@@ -50,9 +51,7 @@ type PacketConn struct {
 	timer  *time.Timer // ends an idle session
 	dead   deadline
 
-	parts     [][]byte // of the packet that is coming in
-	packet    uint16
-	have      int
+	fragments udpFragments
 	writing   sync.Mutex
 	nextWrite uint16
 	local     net.Addr
@@ -108,25 +107,15 @@ func (m *udpMux) take(b []byte) {
 		return
 	}
 	if parts > 1 {
-		if packet != c.packet || parts != len(c.parts) {
-			c.packet, c.parts, c.have = packet, make([][]byte, parts), 0
-		}
-		if c.parts[part] != nil {
+		data = c.join(time.Now(), addr, packet, part, parts, data)
+		if data == nil {
 			return
 		}
-		c.parts[part] = data
-		if c.have++; c.have < parts {
-			return
-		}
-		data = nil
-		for _, p := range c.parts {
-			data = append(data, p...)
-		}
-		c.parts = nil
 	}
 	select {
 	case c.in <- udpPacket{addr, data}:
 	default: // nobody reads it: dropped, as by any UDP socket
+		m.fragments.overflow++
 	}
 }
 
@@ -221,6 +210,11 @@ func (c *PacketConn) Close() error {
 			c.timer.Stop()
 		}
 		c.mux.mu.Lock()
+		if c.fragments.used > 0 {
+			c.release(c.fragments.used)
+		}
+		c.fragments = udpFragments{}
+		delete(c.mux.fragments.active, c)
 		delete(c.mux.sessions, c.id)
 		c.mux.mu.Unlock()
 	})

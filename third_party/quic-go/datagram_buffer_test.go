@@ -101,3 +101,57 @@ func TestDatagramReceiveBacklog(t *testing.T) {
 		}
 	}
 }
+
+func TestDatagramYieldRequiresReaderProgress(t *testing.T) {
+	q := newDatagramQueue(func() {}, utils.DefaultLogger)
+	c := &Conn{datagramQueue: q}
+	data := [1]byte{}
+	f := &wire.DatagramFrame{Data: data[:]}
+	for i := 0; i < maxDatagramRcvQueueLen; i++ {
+		data[0] = byte(i)
+		q.HandleDatagramFrame(f)
+	}
+	q.HandleDatagramFrame(f)
+	if q.yieldOnFull || q.yielded {
+		t.Fatal("yield enabled by default")
+	}
+	c.EnableDatagramReceiveYield()
+	data[0] = 250
+	q.HandleDatagramFrame(f)
+	if !q.yielded {
+		t.Fatal("missed full queue")
+	}
+	c.EnableDatagramReceiveYield()
+	if !q.yielded {
+		t.Fatal("rearmed without a read")
+	}
+	// A stalled consumer must not create unbounded work or retained data.
+	if n := testing.AllocsPerRun(100, func() { q.HandleDatagramFrame(f) }); n != 0 {
+		t.Fatalf("allocated on overflow: %g", n)
+	}
+	if q.rcvQueue.Len() != maxDatagramRcvQueueLen {
+		t.Fatal("capacity changed")
+	}
+	b, err := q.Receive(context.Background())
+	if err != nil || len(b) != 1 || b[0] != 0 || q.yielded {
+		t.Fatal("first read failed or did not rearm")
+	}
+	q.HandleDatagramFrame(f)
+	if q.yielded {
+		t.Fatal("yielded with space available")
+	}
+	q.HandleDatagramFrame(f)
+	if !q.yielded || q.rcvQueue.Len() != maxDatagramRcvQueueLen {
+		t.Fatal("overflow after slow read")
+	}
+	for i := 1; i <= maxDatagramRcvQueueLen; i++ {
+		b, err = q.Receive(context.Background())
+		want := byte(i)
+		if i == maxDatagramRcvQueueLen {
+			want = 250
+		}
+		if err != nil || len(b) != 1 || b[0] != want {
+			t.Fatal("out of order", i)
+		}
+	}
+}

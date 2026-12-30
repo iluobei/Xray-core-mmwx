@@ -11,14 +11,15 @@ const (
 	autoMax    = 2_000_000_000
 	autoPacket = 1300 // bytes of a typical packet
 
-	autoFirst = 480                   // packets in the first round trip
-	autoLoop  = 50 * time.Millisecond // the shortest time in which a change is taken to show
-	autoGrow  = 1.0                   // growth per loop until the first queue
-	autoAgain = 0.5                   // and after a probe has found more
-	autoProbe = 0.25                  // how much more a probe sends
-	autoGap   = 40 * time.Millisecond // nothing arrives for longer: the path is stalled, which says nothing about its rate
-	autoSway  = 0.3                   // by how much a configured rate goes up and down in the first round trip
-	autoDip   = 0.85                  // how much of what gets through is sent while a loss is being examined
+	autoResume = 1.6                   // maximum lead over recent delivery until fresh feedback
+	autoFirst  = 480                   // packets in the first round trip
+	autoLoop   = 50 * time.Millisecond // the shortest time in which a change is taken to show
+	autoGrow   = 1.0                   // growth per loop until the first queue
+	autoAgain  = 0.5                   // and after a probe has found more
+	autoProbe  = 0.25                  // how much more a probe sends
+	autoGap    = 40 * time.Millisecond // nothing arrives for longer: the path is stalled, which says nothing about its rate
+	autoSway   = 0.3                   // by how much a configured rate goes up and down in the first round trip
+	autoDip    = 0.85                  // how much of what gets through is sent while a loss is being examined
 
 	autoLossy = 0.6 // more loss than that is never taken to be the path's own
 
@@ -66,12 +67,13 @@ func (l *autoLevel) loss() float64 {
 // autoRate finds the rate of a path and follows it. A configured rate is its upper limit,
 // and is held until the path has proved to carry less.
 type autoRate struct {
-	clock  *forwardClock
-	minRTT func() time.Duration
-	rate   atomic.Int64
-	peak   atomic.Int64 // the rate, or what it was a loop ago if that was more than twice as much: what may be in flight
-	busy   atomic.Bool  // there is a queue
-	loss   atomic.Int64 // the path's own loss, per mille
+	clock      *forwardClock
+	minRTT     func() time.Duration
+	rate       atomic.Int64
+	peak       atomic.Int64 // the rate, or what it was a loop ago if that was more than twice as much: what may be in flight
+	busy       atomic.Bool  // there is a queue
+	probeStart bool         // spend more of the resumed flight up front
+	loss       atomic.Int64 // the path's own loss, per mille
 
 	marks   [128]autoMark
 	n       int
@@ -177,7 +179,7 @@ func (a *autoRate) start(t time.Time, rtt time.Duration) {
 		// loop, allow enough data for a delivery sample before a short
 		// transfer pauses. Retain the smaller flight on very long paths.
 		packets := float64(autoFirst)
-		if a.given == 0 && rtt > autoLoop && rtt <= 150*time.Millisecond {
+		if a.given == 0 && mediumRTT(rtt) {
 			packets = 600
 		}
 		a.first = min(60e6, max(3e6, packets*autoPacket*8*math.Ln2/a.base.Seconds()))
@@ -208,10 +210,31 @@ func (a *autoRate) current() int64 {
 	// No need to read the clock for every paced packet after startup.
 	if a.flight == 0 && (a.given == 0 || a.proven) {
 		if x := float64(a.now()-a.began) / 1e6 / a.base.Seconds(); x < 1.3 {
-			a.set(a.first * math.Pow(2, x))
+			a.set(a.beforeFeedback(x))
 		}
 	}
 	return a.rate.Load()
+}
+
+func mediumRTT(rtt time.Duration) bool { return rtt > autoLoop && rtt <= 150*time.Millisecond }
+
+// A resumed flight already carries a lead over delivery. Doubling it again
+// before the first report can put several RTTs of bytes into a narrow queue.
+func (a *autoRate) beforeFeedback(loops float64) float64 {
+	next := a.first * math.Exp2(loops)
+	if best := max(a.best[0], a.best[1]); a.given == 0 && mediumRTT(a.base) && best > 0 {
+		// Sample capacity early, then back off before the report returns.
+		// Averaged over one RTT this sends less than 1.77 times recent
+		// delivery. The first report ends the probe even if it comes early.
+		if a.probeStart {
+			if loops < 0.42 {
+				return best * 2.65
+			}
+			return best * 1.12
+		}
+		next = min(next, max(a.first, autoResume*best))
+	}
+	return next
 }
 
 // sways tells whether a configured rate went up and down when that left. With much loss a round
@@ -417,6 +440,15 @@ func (a *autoRate) observe(id, us, total uint32, clean bool) {
 	a.busy.Store(deep && !full)
 	fell := m.extra <= prev.extra-8*time.Millisecond // a stall ended: what piled up is on its way out by itself
 	if a.given > 0 && !fell && a.trust(low, c, step, us, loop) {
+		// The configured payload rate can fit while the repair traffic on
+		// top of it does not. Drain only a persistent, measured queue and
+		// leave the configured ceiling and congestion verdict intact.
+		if a.debt == 0 && step < still && a.dip == 0 && !over && m.queue > target && stands > target &&
+			c >= a.given*0.70 && m.sent-f.sent > 64*autoPacket && ds > 0 && (dr > ds*1.025 && m.queue > prev.queue ||
+			a.pathLoss() > 0.01 && dr > ds*0.94 && m.queue < 2*loop) {
+			a.set(c * max(0.82, 1-0.45*float64(stands-target)/float64(loop)))
+		}
+
 		return
 	}
 
@@ -459,13 +491,31 @@ func (a *autoRate) observe(id, us, total uint32, clean bool) {
 			grown *= math.Pow(1+a.boost, min(a.owed, loop).Seconds()/loop.Seconds())
 			a.owed = 0
 		}
-		rate = max(rate, min(grown, best*a.growthLimit(loop)))
+		// Only accelerate the first few reports. When delivery is fast,
+		// require send and receive intervals to agree. Slower ramps need
+		// a longer history, so a compressed ACK cannot trigger a jump.
+		limit := a.growthLimit(loop)
+		if a.given == 0 && mediumRTT(loop) && a.boost == autoGrow && a.n <= 10 && step < still &&
+			a.debt == 0 && a.capFor == 0 && a.dip == 0 && !over && max(m.queue, prev.queue) <= autoTarget/6 {
+			switch {
+			case a.n <= 7 && step > 0 && max(m.queue, prev.queue) < autoTarget/6 && m.queue <= prev.queue+time.Millisecond/2 &&
+				m.sent-f.sent > 128*autoPacket && c >= max(0.9*best, 90e6) &&
+				dr <= ds*1.018 && dr >= ds*0.88 && dr <= loop.Seconds()*0.66:
+				limit = 2.65
+				grown = max(grown, c*limit)
+			case a.n >= 4 && c >= max(best*0.95, a.first*0.75, 50e6) && m.sent-f.sent >= 192*autoPacket &&
+				dr <= ds*1.015 && m.came-a.mark(3).came >= 15000 && m.queue <= a.mark(3).queue+time.Millisecond/2:
+				limit = 2.55
+				grown = max(grown, c*limit)
+			}
+		}
+		rate = max(rate, min(grown, best*limit))
 		// A short, fresh sample can see the queue rising a full RTT before
 		// the standing-queue test stops growth. Ease off for this report only.
 		if a.given == 0 && a.debt == 0 && step > 0 && step < still &&
-			m.queue > autoTarget/6 && m.queue-prev.queue >= time.Millisecond &&
+			m.queue > autoTarget/8 && m.queue-prev.queue >= time.Millisecond/2 &&
 			m.sent-prev.sent > 64*autoPacket && ds > 0 && dr > ds*1.05 {
-			rate = min(rate, best)
+			rate = min(rate, c)
 		}
 	case a.waits(f, &m):
 		rate = max(rate, a.was)
@@ -473,6 +523,13 @@ func (a *autoRate) observe(id, us, total uint32, clean bool) {
 		rate = best / 2
 	case a.probe.from != 0 && a.probe.to == 0:
 		rate = a.reached * (1 + autoProbe)
+	}
+	// A rising queue can invalidate the peak from the previous
+	// epoch. Use the current window until the backlog starts falling.
+	if a.given == 0 && loop > autoLoop && a.debt == 0 && step < still && m.queue > target &&
+		m.queue >= prev.queue && dr > ds*1.08 && m.sent-f.sent > 96*autoPacket && !over {
+		rate = min(rate, c*max(0.65, 1-float64(m.queue-target)/float64(2*loop)))
+		a.keeps = false
 	}
 	if a.capEnd > a.since {
 		a.cap += autoPacket * 8 / loop.Seconds() * step.Seconds() / loop.Seconds()
@@ -525,14 +582,14 @@ func (a *autoRate) begin(idle time.Duration) {
 	if a.given == 0 && a.known == 0 && idle < min(10*a.base, time.Second) &&
 		a.boost > 0 && a.wait == 0 && a.capFor == 0 && a.dip == 0 && a.debt == 0 &&
 		a.n > 1 && a.mark(0).queue < autoTarget/3 {
-		lead, resume := 1.6, float64(a.rate.Load())
+		lead, resume := autoResume, float64(a.rate.Load())
 		// Allow a little more than the last pacing rate only after two
 		// clear reports and a usable loss estimate on the current path.
 		switch {
-		case a.base > autoLoop && a.base <= 150*time.Millisecond && best >= 60e6 && a.boost == autoGrow &&
+		case mediumRTT(a.base) && best >= 60e6 && a.boost == autoGrow &&
 			max(a.mark(0).queue, a.mark(1).queue) <= autoTarget/6 && a.loss.Load() <= 100:
-			lead, resume = 2.4, resume*1.35
-		case best > 64e6 && a.mark(0).queue == 0 && a.boost == autoGrow:
+			lead, resume = autoResume, resume*1.35
+		case !mediumRTT(a.base) && best > 64e6 && a.mark(0).queue == 0 && a.boost == autoGrow:
 			lead = 2.2
 		}
 		first = max(first, min(resume, best*lead))
@@ -548,6 +605,9 @@ func (a *autoRate) begin(idle time.Duration) {
 	if a.boost == 0 || a.wait != 0 {
 		return
 	}
+	a.probeStart = a.given == 0 && a.known == 0 && mediumRTT(a.base) && idle < min(10*a.base, time.Second) &&
+		a.boost == autoGrow && a.capFor == 0 && a.dip == 0 && a.debt < time.Millisecond && a.n >= 2 &&
+		max(a.mark(0).queue, a.mark(1).queue) < autoTarget/4 && best >= 50e6
 	a.n, a.flight, a.began, a.run, a.sway = 0, 0, a.now(), a.since, [2]autoLevel{}
 	if a.given == 0 || a.proven {
 		a.first = first
@@ -593,7 +653,7 @@ func (a *autoRate) waits(f, m *autoMark) bool {
 	// After a clear ramp, a growing queue can outlive the loss sample.
 	// Drop both the hold and the saved growth step: restoring the latter
 	// as soon as this queue drains would refill the same bottleneck.
-	if a.given == 0 && a.base > autoLoop && a.base <= 150*time.Millisecond && m.queue > 2*autoTarget && a.debt == 0 {
+	if a.given == 0 && mediumRTT(a.base) && m.queue > 2*autoTarget && a.debt == 0 {
 		a.keeps, a.broken = false, 0
 		return false
 	}
@@ -670,7 +730,13 @@ func (a *autoRate) hold(m *autoMark, recent, stands time.Duration, over bool, st
 			return
 		}
 	}
-	if a.clear >= loop*3/2 && a.capFor == 0 {
+	// A full loop without a queue is enough to resume a cautious
+	// probe when the loss estimate is stable and no dip is in progress.
+	clearFor := loop * 3 / 2
+	if a.given == 0 && mediumRTT(loop) && a.debt == 0 && m.queue < autoTarget/6 && a.dip == 0 && !over && a.loss.Load() <= 110 {
+		clearFor = loop
+	}
+	if a.clear >= clearFor && a.capFor == 0 {
 		// What is sent leaves no queue behind: the path carries more.
 		a.grow(autoAgain, m, loop)
 		return

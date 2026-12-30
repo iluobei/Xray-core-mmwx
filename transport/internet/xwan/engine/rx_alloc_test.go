@@ -113,10 +113,11 @@ func TestDecodedPacketOwnership(t *testing.T) {
 	if row == nil || row.packet == nil {
 		t.Fatal("missing equation storage")
 	}
+	owned := row.packet // the header is recycled once solved
 	clear(mix)
 	d.insert(0, []byte{1}, a, deliver)
 	x, y := d.history[0], d.history[1]
-	if x.packet == nil || y.packet != row.packet || x.packet == y.packet || !bytes.Equal(x.data[:], a) || !bytes.Equal(y.data[:], b) {
+	if x.packet == nil || y.packet != owned || row.packet != nil || x.packet == y.packet || !bytes.Equal(x.data[:], a) || !bytes.Equal(y.data[:], b) {
 		t.Fatal("decoded packets must own independent, normalized data")
 	}
 	d.clearBefore(1)

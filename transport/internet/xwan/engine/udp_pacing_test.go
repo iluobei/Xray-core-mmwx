@@ -3,7 +3,9 @@ package xwan
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"os"
 	"testing"
 	"time"
 )
@@ -92,6 +94,75 @@ func testDatagramPacing(t *testing.T, server, client int64) {
 		t.Logf("next TCP 32 KiB verified, stream packets %d, elapsed %s", stats.Packets.Load(), time.Since(first))
 		if time.Since(first) >= 45*time.Millisecond {
 			t.Error("old UDP debt charged to first stream")
+		}
+	})
+}
+
+// Keep the echo synchronous. Backpressure on WriteTo can stall subsequent
+// reads until the queues on both sides are full.
+func TestDatagramLossyEcho(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		l := serve(t, &Server{Authenticate: right, HandleTCP: origin(t), HandleUDP: func(p *PacketConn, _ any) {
+			defer p.Close()
+			var b [160]byte
+			for {
+				n, a, err := p.ReadFrom(b[:])
+				if err != nil {
+					return
+				}
+				if _, err = p.WriteTo(b[:n], a); err != nil {
+					return
+				}
+			}
+		}}, 0, 150*time.Millisecond, 100e6)
+		c := l.dial(t, ClientConfig{})
+		u, err := c.ListenPacket()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer u.Close()
+		l.client.setLoss(0.03)
+		const packets = 2000
+		const step = 2 * time.Millisecond
+		start := time.Now()
+		end := make(chan error, 1)
+		go func() {
+			var b [160]byte
+			for i := range packets {
+				time.Sleep(time.Until(start.Add(step * time.Duration(i))))
+				be.PutUint32(b[:], uint32(i))
+				if _, err := u.WriteTo(b[:], Addr("127.0.0.1:8000")); err != nil {
+					end <- err
+					return
+				}
+			}
+			end <- nil
+		}()
+		u.SetReadDeadline(start.Add(packets*step + time.Second))
+		var b [160]byte
+		onTime, total := 0, 0
+		for {
+			n, _, err := u.ReadFrom(b[:])
+			if err != nil {
+				if !errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Fatal(err)
+				}
+				break
+			}
+			if n != len(b) || be.Uint32(b[:]) >= packets {
+				t.Fatal("bad echo")
+			}
+			total++
+			if time.Since(start)-time.Duration(be.Uint32(b[:]))*step < 300*time.Millisecond {
+				onTime++
+			}
+		}
+		if err := <-end; err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("received %d/%d, within two RTTs %d", total, packets, onTime)
+		if onTime < packets*85/100 {
+			t.Error("datagram sender fell behind")
 		}
 	})
 }
