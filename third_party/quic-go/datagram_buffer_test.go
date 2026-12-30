@@ -76,3 +76,28 @@ func TestCloseReleasesPendingDatagrams(t *testing.T) {
 		t.Fatal("datagram retained after close")
 	}
 }
+
+func TestDatagramReceiveBacklog(t *testing.T) {
+	c := &Conn{}
+	if c.DatagramReceiveBacklog() != 0 {
+		t.Fatal("empty connection")
+	}
+	c.receivedPackets.PushBack(receivedPacket{})
+	if c.DatagramReceiveBacklog() != 1 {
+		t.Fatal("packet not accounted")
+	}
+	q := newDatagramQueue(func() {}, utils.DefaultLogger)
+	c.datagramQueue = q
+	q.rcvQueue.PushBack([]byte{1})
+	q.rcvQueue.PushBack([]byte{2})
+	if c.DatagramReceiveBacklog() != 3 {
+		t.Fatal("pending datagrams not accounted")
+	}
+	_ = c.receivedPackets.PopFront()
+	for i := 1; i <= 2; i++ {
+		b, err := q.Receive(context.Background())
+		if err != nil || len(b) != 1 || b[0] != byte(i) || c.DatagramReceiveBacklog() != 2-i {
+			t.Fatalf("read %d: %x %v", i, b, err)
+		}
+	}
+}

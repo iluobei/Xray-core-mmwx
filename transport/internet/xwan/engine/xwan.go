@@ -621,6 +621,10 @@ func (c *Client) receive() {
 	if a, ok := c.conn.LocalAddr().(feedbackAddr); ok {
 		sock = a.conn
 	}
+	if q, ok := any(c.conn).(backlogReader); ok {
+		sock.backlog.Store(&q)
+		defer sock.backlog.Store(nil)
+	}
 	sock.queued.Store(0)
 	defer sock.queued.Store(notQueued)
 	for {

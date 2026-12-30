@@ -173,7 +173,14 @@ func (a *autoRate) start(t time.Time, rtt time.Duration) {
 	a.clock.origin, a.started = t, t
 	if rtt > 0 {
 		a.base = max(rtt, autoLoop)
-		a.first = min(60e6, max(3e6, autoFirst*autoPacket*8*math.Ln2/a.base.Seconds()))
+		// Keep the 60 Mbps ceiling. On paths just above one feedback
+		// loop, allow enough data for a delivery sample before a short
+		// transfer pauses. Retain the smaller flight on very long paths.
+		packets := float64(autoFirst)
+		if a.given == 0 && rtt > autoLoop && rtt <= 150*time.Millisecond {
+			packets = 600
+		}
+		a.first = min(60e6, max(3e6, packets*autoPacket*8*math.Ln2/a.base.Seconds()))
 	}
 	if a.given > 0 {
 		a.first, a.known = a.given, 0
@@ -518,13 +525,17 @@ func (a *autoRate) begin(idle time.Duration) {
 	if a.given == 0 && a.known == 0 && idle < min(10*a.base, time.Second) &&
 		a.boost > 0 && a.wait == 0 && a.capFor == 0 && a.dip == 0 && a.debt == 0 &&
 		a.n > 1 && a.mark(0).queue < autoTarget/3 {
-		lead := 1.6
-		// Only resume a full startup step when recent delivery already
-		// exceeded the initial pacing ceiling and there is no queue.
-		if best > 64e6 && a.mark(0).queue == 0 && a.boost == autoGrow {
+		lead, resume := 1.6, float64(a.rate.Load())
+		// Allow a little more than the last pacing rate only after two
+		// clear reports and a usable loss estimate on the current path.
+		switch {
+		case a.base > autoLoop && a.base <= 150*time.Millisecond && best >= 60e6 && a.boost == autoGrow &&
+			max(a.mark(0).queue, a.mark(1).queue) <= autoTarget/6 && a.loss.Load() <= 100:
+			lead, resume = 2.4, resume*1.35
+		case best > 64e6 && a.mark(0).queue == 0 && a.boost == autoGrow:
 			lead = 2.2
 		}
-		first = max(first, min(float64(a.rate.Load()), best*lead))
+		first = max(first, min(resume, best*lead))
 	}
 	if idle > autoIdle {
 		first = max(a.least, float64(a.rate.Load())/2)
@@ -579,6 +590,13 @@ func (a *autoRate) over(f, m *autoMark) bool {
 // takes a few hundred ms to get up to speed and queues what comes meanwhile. One that really is
 // that slow drops it before long: more is lost than before there was a queue.
 func (a *autoRate) waits(f, m *autoMark) bool {
+	// After a clear ramp, a growing queue can outlive the loss sample.
+	// Drop both the hold and the saved growth step: restoring the latter
+	// as soon as this queue drains would refill the same bottleneck.
+	if a.given == 0 && a.base > autoLoop && a.base <= 150*time.Millisecond && m.queue > 2*autoTarget && a.debt == 0 {
+		a.keeps, a.broken = false, 0
+		return false
+	}
 	out, got := float64(m.sent-f.sent), float64(m.got-f.got)
 	if a.broken == 0 || m.came-a.stopped >= uint32(autoWait.Microseconds()) || 1-got/out > a.lost+max(0.05, 3*a.noise(a.lost, out)) {
 		a.keeps = false

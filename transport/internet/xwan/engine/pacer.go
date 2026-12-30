@@ -122,21 +122,26 @@ func unheard(last time.Time, rtt cc.RTTStatsProvider) bool {
 	return !last.IsZero() && time.Since(last) > rtt.SmoothedRTT()+250*time.Millisecond
 }
 
-func (p *pacer) baseRTT() time.Duration {
-	if mr := p.rtt.MinRTT(); mr > 0 {
-		return max(10*time.Millisecond, mr)
-	}
-	return 10 * time.Millisecond
-}
-
 func (p *pacer) GetCongestionWindow() cc.ByteCount {
-	b := min(p.baseRTT(), time.Second)
+	minimum := p.rtt.MinRTT()
+	b := max(10*time.Millisecond, min(minimum, time.Second))
 	room := b + min(350*time.Millisecond, max(120*time.Millisecond, b/2))
+	var smooth time.Duration
 	if !p.pilot.busy.Load() {
-		// Without a queue a longer round trip means that the path itself has become longer.
-		room = max(room, min(p.rtt.SmoothedRTT(), time.Second)+max(80*time.Millisecond, b/2))
+		// Without a queue a longer round trip can be a change in the path.
+		smooth = min(p.rtt.SmoothedRTT(), time.Second)
+		room = max(room, smooth+max(80*time.Millisecond, b/2))
 	}
-	return max(16*p.mtu, cc.ByteCount(max(p.pilot.rate.Load(), p.pilot.peak.Load())*int64(room)/8e9))
+	peak := max(p.pilot.rate.Load(), p.pilot.peak.Load())
+	window := peak * int64(room) / 8e9
+	if minimum > 0 && minimum < 40*time.Millisecond {
+		// On a short path the usual 120 ms allowance can fill the entire
+		// bottleneck queue. Allow for ACK scheduling and a change of path,
+		// without reducing small windows or constraining the initial probe.
+		budget := max(minimum+16*time.Millisecond, 4*minimum, smooth+4*time.Millisecond)
+		window = min(window, max(2<<20, peak*int64(budget)/8e9))
+	}
+	return max(16*p.mtu, cc.ByteCount(window))
 }
 
 func (p *pacer) OnPacketAcked(_ cc.PacketNumber, _ cc.ByteCount, _ cc.ByteCount, _ monotime.Time) {

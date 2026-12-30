@@ -41,3 +41,63 @@ func TestFeedbackHoldTimer(t *testing.T) {
 		}
 	})
 }
+
+type backlogFunc func() int
+
+func (b backlogFunc) DatagramReceiveBacklog() int { return b() }
+
+func TestFeedbackBacklog(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		f := FeedbackConn(nil, 0).(*feedbackConn)
+		f.queued.Store(maxQueued)
+		f.waiting.Store(true)
+		probes := 0
+		var reader backlogReader = backlogFunc(func() int {
+			probes++
+			if probes == 1 {
+				return maxQueued
+			}
+			return maxQueued - 3
+		})
+		f.backlog.Store(&reader)
+		start := time.Now()
+		f.hold()
+		if probes != 2 || time.Since(start) != 3*time.Millisecond || f.queued.Load() != maxQueued-3 {
+			t.Fatalf("pending work discarded: probes %d, elapsed %s, credit %d", probes, time.Since(start), f.queued.Load())
+		}
+		f.hold()
+		if probes != 2 {
+			t.Fatal("sampled backlog on a normal read")
+		}
+	})
+}
+
+func TestFeedbackReconcile(t *testing.T) {
+	f := FeedbackConn(nil, 0).(*feedbackConn)
+	for _, tc := range []struct {
+		name   string
+		n      int
+		during func()
+		want   int64
+	}{
+		{"drained", 0, nil, 0},
+		{"both queues", maxQueued + 5, nil, maxQueued},
+		{"dequeue", 12, f.took, maxQueued - 1},
+		{"shutdown", 0, func() { f.queued.Store(notQueued) }, notQueued},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.queued.Store(maxQueued)
+			var reader backlogReader = backlogFunc(func() int {
+				if tc.during != nil {
+					tc.during()
+				}
+				return tc.n
+			})
+			f.backlog.Store(&reader)
+			f.reconcile()
+			if got := f.queued.Load(); got != tc.want {
+				t.Fatalf("got %d want %d", got, tc.want)
+			}
+		})
+	}
+}

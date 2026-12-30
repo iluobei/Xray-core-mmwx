@@ -24,6 +24,11 @@ original batching policy. A history that has sent a recyclable DATAGRAM
 can compact its retired prefix at append time. Removal does not move live
 entries while the ACK handler is iterating over the history.
 
+DatagramReceiveBacklog samples the packet and DATAGRAM receive queues without
+nesting their locks. XWAN consults the estimate only when its receive budget
+stays exhausted across two idle checks. A delayed consumer can still have
+queued frames, so it is unsafe to discard the entire outstanding count.
+
 Use the same module replacement in any consuming Go main module. To update, compare
 against the pinned module with `go mod download -json github.com/apernet/quic-go@v0.61.1-0.20260806010916-184d081eef3e`
 and reapply the DATAGRAM, ACK and socket changes. Run the tests from the parent module with

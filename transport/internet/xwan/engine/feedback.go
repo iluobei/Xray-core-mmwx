@@ -22,7 +22,10 @@ func FeedbackConn(conn net.PacketConn, budgetBPS int64) net.PacketConn {
 	return f
 }
 
+type backlogReader interface{ DatagramReceiveBacklog() int }
+
 type feedbackConn struct {
+	backlog atomic.Pointer[backlogReader]
 	net.PacketConn
 	mu     sync.Mutex
 	meter  feedbackMeter
@@ -75,7 +78,7 @@ func (f *feedbackConn) hold() {
 		case <-timer.C:
 			was := idle
 			if idle = f.waiting.Load(); idle && was {
-				f.queued.Store(0) // the rest carried no datagram (MTU probes, duplicates)
+				f.reconcile()
 			}
 		}
 	}
@@ -221,4 +224,21 @@ func (f *feedbackConn) SetWriteBuffer(n int) error {
 		return c.SetWriteBuffer(n)
 	}
 	return nil
+}
+
+// Two idle timer ticks can also mean the consumer has not been scheduled.
+// Retire only excess credit for packets without a datagram, such as probes.
+// Recheck the counter to preserve a concurrent dequeue or shutdown.
+func (f *feedbackConn) reconcile() {
+	old := f.queued.Load()
+	if old < maxQueued {
+		return
+	}
+	var left int64
+	if p := f.backlog.Load(); p != nil {
+		left = int64((*p).DatagramReceiveBacklog())
+	}
+	if left < old {
+		f.queued.CompareAndSwap(old, left)
+	}
 }

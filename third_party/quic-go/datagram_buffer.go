@@ -34,3 +34,18 @@ func releaseDatagram(b []byte) {
 		datagramSendPool.Put((*[datagramBufferSize]byte)(b[:datagramBufferSize]))
 	}
 }
+
+// DatagramReceiveBacklog estimates how much work is still on its way to
+// ReceiveDatagram. Read the input queue first, so a packet moving between
+// queues may be counted twice. Never hold both locks at once.
+func (c *Conn) DatagramReceiveBacklog() int {
+	c.receivedPacketMx.Lock()
+	n := c.receivedPackets.Len()
+	c.receivedPacketMx.Unlock()
+	if q := c.datagramQueue; q != nil {
+		q.rcvMx.Lock()
+		n += q.rcvQueue.Len()
+		q.rcvMx.Unlock()
+	}
+	return n
+}
