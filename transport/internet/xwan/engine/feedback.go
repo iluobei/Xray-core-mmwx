@@ -24,15 +24,17 @@ func FeedbackConn(conn net.PacketConn, budgetBPS int64) net.PacketConn {
 
 type feedbackConn struct {
 	net.PacketConn
-	mu    sync.Mutex
-	meter feedbackMeter
-	peer  atomic.Pointer[feedbackPeer]
+	mu     sync.Mutex
+	meter  feedbackMeter
+	peer   atomic.Pointer[feedbackPeer]
+	reader quicUDPReader
 
-	queued  atomic.Int64  // packets handed to quic-go whose datagram the receiver has not taken yet
-	waiting atomic.Bool   // it has taken all there were
-	room    chan struct{} // it has caught up
-	known   atomic.Bool   // the path has worked: a packet has arrived
-	failing atomic.Int64  // since when every write has failed, ns; 0 if the last one did not
+	queued    atomic.Int64               // packets handed to quic-go whose datagram the receiver has not taken yet
+	waiting   atomic.Bool                // it has taken all there were
+	room      chan struct{}              // it has caught up
+	roomTimer atomic.Pointer[time.Timer] // recycled only after it has stopped or fired
+	known     atomic.Bool                // the path has worked: a packet has arrived
+	failing   atomic.Int64               // since when every write has failed, ns; 0 if the last one did not
 }
 
 const (
@@ -58,15 +60,27 @@ func (f *feedbackConn) hold() {
 		return
 	}
 	idle := false
+	timer := f.roomTimer.Swap(nil)
 	for begin := time.Now(); f.queued.Load() >= maxQueued && time.Since(begin) < 50*time.Millisecond; {
+		if timer == nil {
+			timer = time.NewTimer(time.Millisecond)
+		} else {
+			timer.Reset(time.Millisecond)
+		}
 		select {
 		case <-f.room:
-		case <-time.After(time.Millisecond):
+			if !timer.Stop() {
+				<-timer.C
+			}
+		case <-timer.C:
 			was := idle
 			if idle = f.waiting.Load(); idle && was {
 				f.queued.Store(0) // the rest carried no datagram (MTU probes, duplicates)
 			}
 		}
+	}
+	if timer != nil {
+		f.roomTimer.Store(timer)
 	}
 }
 
@@ -149,7 +163,7 @@ func (f *feedbackConn) ReadFromQUIC(b []byte) (int, net.Addr, error) {
 		return f.ReadFrom(b)
 	}
 	f.hold()
-	n, key, err := udp.ReadFromUDPAddrPort(b)
+	n, key, err := f.readAddrPort(udp, b)
 	f.received(n)
 	if !key.IsValid() {
 		return n, nil, err

@@ -126,11 +126,17 @@ func (r *report) encode(b []byte, pad int) []byte {
 // parseReport checks a report against what has been sent: symbols before next, and serials up
 // to newest.
 func parseReport(b []byte, next int, newest uint32) (report, error) {
+	return parseReportInto(b, next, newest, nil)
+}
+
+// Only one report is processed at a time. Reuse its hole list on the next call.
+func parseReportInto(b []byte, next int, newest uint32, buf []hole) (report, error) {
 	var r report
 	if len(b) < reportHeader || b[1] > maxHoles || len(b) < reportHeader+reportHole*int(b[1]) {
 		return r, errFrame
 	}
 	r = report{
+		holes: buf[:0],
 		quiet: time.Duration(be.Uint16(b[2:])) * time.Millisecond,
 		base:  int(be.Uint32(b[4:])), high: int(be.Uint32(b[8:])),
 		echo: be.Uint32(b[12:]), arrival: be.Uint32(b[16:]), total: be.Uint32(b[20:]),

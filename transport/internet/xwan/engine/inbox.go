@@ -29,9 +29,10 @@ func newInbox(window, first uint64) *inbox {
 type inStream struct {
 	box       *inbox
 	id        uint64
-	ready     byteQueue         // in order, not read yet
-	ahead     map[uint64][]byte // by offset: what lies before has not come yet
-	next      uint64            // the offset at which ready ends
+	ready     receiveQueue          // in order, not read yet
+	ahead     map[uint64]pendingRun // by starting offset
+	lastAhead uint64                // start of the most recent run
+	next      uint64                // the offset at which ready ends
 	read      uint64
 	limit     uint64
 	end       uint64 // the stream's length, once it is known
@@ -44,7 +45,7 @@ type inStream struct {
 }
 
 func (x *inbox) open(id uint64) *inStream {
-	s := &inStream{box: x, id: id, limit: x.first, ahead: make(map[uint64][]byte), more: make(chan struct{}, 1)}
+	s := &inStream{box: x, id: id, limit: x.first, more: make(chan struct{}, 1)}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	s.err = x.err
@@ -52,8 +53,10 @@ func (x *inbox) open(id uint64) *inStream {
 	return s
 }
 
-// symbol copies stream bytes before the decoder can retire the symbol.
-func (x *inbox) symbol(b []byte) error {
+// symbol accepts borrowed input. Only symbolFrom can share an owned packet.
+func (x *inbox) symbol(b []byte) error { return x.symbolFrom(b, nil) }
+
+func (x *inbox) symbolFrom(b []byte, h *slidingHistEntry) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	for {
@@ -70,14 +73,14 @@ func (x *inbox) symbol(b []byte) error {
 			x.consume(uint64(len(r.data))) // it has been closed
 			continue
 		}
-		if err := s.take(r); err != nil {
+		if err := s.takeFrom(r, h); err != nil {
 			return err
 		}
 	}
 }
 
 // On a lossy path a single hole can put many full records out of order.
-// Keep an independent copy until the hole closes. Pool only near-full
+// For borrowed input keep a copy until the hole closes. Pool only near-full
 // records so a large number of small writes cannot pin whole symbols.
 var reorderSymbols = sync.Pool{New: func() any { return new([symbolSize]byte) }}
 
@@ -95,7 +98,61 @@ func releaseAhead(data []byte) {
 	}
 }
 
-func (s *inStream) take(r record) error {
+// Keep a single reordered record compact. When full records keep arriving
+// past the same hole, enqueue owned packets or copy borrowed bytes.
+// Short, disjoint records must not pin a whole chunk each.
+type pendingRun struct {
+	first []byte
+	rest  receiveQueue
+	size  uint64
+}
+
+func (r *pendingRun) release() {
+	releaseAhead(r.first)
+	r.rest.reset()
+}
+
+func (s *inStream) hold(offset uint64, data []byte, h *slidingHistEntry) error {
+	if s.ahead == nil {
+		s.ahead = make(map[uint64]pendingRun)
+	}
+	if old, ok := s.ahead[offset]; ok {
+		// Replacing the first record must never discard the rest of its run.
+		if old.first == nil && old.rest.first != nil {
+			// Never overwrite a shared FEC source with a conflicting duplicate.
+			if !bytes.Equal(old.rest.first.data, data) {
+				return errFrame
+			}
+			return nil
+		}
+		if len(old.first) != len(data) {
+			return errFrame
+		}
+		copy(old.first, data)
+		return nil
+	}
+	if len(data) > 1024 {
+		if r, ok := s.ahead[s.lastAhead]; ok && r.size > 1024 && s.lastAhead+r.size == offset {
+			r.rest.write(data, h)
+			r.size += uint64(len(data))
+			s.ahead[s.lastAhead] = r
+			return nil
+		}
+	}
+	run := pendingRun{size: uint64(len(data))}
+	if h.shareable(data) {
+		run.rest.write(data, h)
+	} else {
+		run.first = copyAhead(data)
+	}
+	s.ahead[offset] = run
+	s.lastAhead = offset
+	return nil
+}
+
+func (s *inStream) take(r record) error { return s.takeFrom(r, nil) }
+
+func (s *inStream) takeFrom(r record, h *slidingHistEntry) error {
 	if r.kind == recordReset {
 		if s.err == nil {
 			s.err = fmt.Errorf("xwan: stream reset by the other end (%d)", r.offset)
@@ -110,10 +167,11 @@ func (s *inStream) take(r record) error {
 		s.end, s.ended = r.offset+uint64(len(r.data)), true
 	}
 	if r.offset != s.next {
-		releaseAhead(s.ahead[r.offset])
-		s.ahead[r.offset] = copyAhead(r.data)
+		if err := s.hold(r.offset, r.data, h); err != nil {
+			return err
+		}
 	} else if len(r.data) > 0 {
-		s.ready.write(r.data)
+		s.ready.write(r.data, h)
 		s.next += uint64(len(r.data))
 		for len(s.ahead) > 0 {
 			d, ok := s.ahead[s.next]
@@ -121,9 +179,10 @@ func (s *inStream) take(r record) error {
 				break
 			}
 			delete(s.ahead, s.next)
-			s.ready.write(d)
-			s.next += uint64(len(d))
-			releaseAhead(d)
+			s.ready.write(d.first, nil)
+			releaseAhead(d.first)
+			s.ready.join(d.rest)
+			s.next += d.size
 		}
 	}
 	if s.ready.first != nil || s.ended && s.next == s.end {
@@ -192,8 +251,8 @@ func (s *inStream) close() {
 	delete(x.grants, s.id+1)
 	left := s.next - s.read
 	for _, d := range s.ahead {
-		left += uint64(len(d))
-		releaseAhead(d)
+		left += d.size
+		d.release()
 	}
 	x.consume(left)
 	s.ready.reset()

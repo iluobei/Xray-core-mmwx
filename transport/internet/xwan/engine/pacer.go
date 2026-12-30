@@ -17,7 +17,7 @@ func wireRate(bps int64) int64 { return bps * (1280 + 28) / 1280 }
 // the missed packets, so a late timer costs a short burst instead of lost rate.
 const paceCatchUp = 10 * time.Millisecond
 
-// Above batchRate the pacer releases packets in batches of a millisecond's worth, 32 at
+// Above batchRate the pacer releases packets in batches of a millisecond's worth, normally 32 at
 // most, and then pauses. A timer for every packet would cost a small server more than the
 // packet, and leave its other goroutines waiting: with one core, Go looks at its sockets
 // only when nothing else is left to run. After a delay a batch is twice as large until the
@@ -79,7 +79,7 @@ func (p *pacer) OnPacketSent(t monotime.Time, _ cc.ByteCount, _ cc.PacketNumber,
 	if r <= batchRate {
 		return
 	}
-	batch := min(batchTime, batchPackets*pktDur)
+	batch := p.batchDuration(pktDur, r, t.Sub(next))
 	if p.batch == 0 {
 		p.batchFrom = t
 	}
@@ -89,6 +89,19 @@ func (p *pacer) OnPacketSent(t monotime.Time, _ cc.ByteCount, _ cc.PacketNumber,
 		p.pause = max(p.batchFrom.Add(batch), max(t, monotime.Now()).Add(batch/4))
 		p.batch = 0
 	}
+}
+
+// A late wakeup can cost more than the entire 32-packet interval on
+// a fast path. Only enlarge batches while several intervals behind on
+// a short path, with either a configured target or low measured loss.
+// Neither the pacing clock nor the 1 ms limit gets additional credit.
+func (p *pacer) batchDuration(pkt time.Duration, rate int64, lag time.Duration) time.Duration {
+	if rate >= 500e6 && lag >= 3*batchTime && p.rtt != nil && (p.pilot.given > 0 || p.pilot.loss.Load() <= 10) {
+		if rtt := p.rtt.MinRTT(); rtt > 0 && rtt < autoLoop/2 {
+			return min(batchTime, 80*pkt)
+		}
+	}
+	return min(batchTime, batchPackets*pkt)
 }
 
 func (p *pacer) CanSend(inFlight cc.ByteCount) bool {

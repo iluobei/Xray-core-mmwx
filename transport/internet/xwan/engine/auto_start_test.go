@@ -15,14 +15,14 @@ func TestQuickStartDelivery(t *testing.T) {
 				if got := a.current(); got != int64(a.first) {
 					t.Fatalf("initial rate %d, want %v", got, a.first)
 				}
-				a.clock.mark(1, autoPacket-52, 0)
+				a.clock.mark(1, autoPacket-52, 0, time.Now())
 				a.observe(1, 100, autoPacket, true)
 				if a.quickBase != 0 {
 					t.Fatal("first report is only a position")
 				}
 				time.Sleep(24 * time.Millisecond)
 				for i := uint32(2); i <= 139; i++ {
-					a.clock.mark(i, autoPacket-52, 0)
+					a.clock.mark(i, autoPacket-52, 0, time.Now())
 				}
 				a.observe(139, 24100, 139*autoPacket, true)
 				base := a.quickBase
@@ -40,7 +40,7 @@ func TestQuickStartDelivery(t *testing.T) {
 					a.observe(139, 24100, 139*autoPacket, false)
 				case "queue":
 					time.Sleep(20 * time.Millisecond)
-					a.clock.mark(140, autoPacket-52, 0)
+					a.clock.mark(140, autoPacket-52, 0, time.Now())
 					a.observe(140, 54100, 140*autoPacket, true)
 				}
 				if got := a.current(); a.quickBase != 0 || end != "queue" && got != base {

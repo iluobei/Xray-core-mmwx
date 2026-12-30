@@ -36,7 +36,7 @@ type sconn struct {
 	logger utils.Logger
 
 	// If GSO enabled, and we receive a GSO error for this remote address, GSO is disabled.
-	gotGSOError bool
+	gotGSOError atomic.Bool
 	// Used to catch the error sometimes returned by the first sendmsg call on Linux,
 	// see https://github.com/golang/go/issues/63322.
 	wroteFirstPacket bool
@@ -72,24 +72,41 @@ func newSendConn(c rawConn, remote net.Addr, info packetInfo, logger utils.Logge
 
 func (c *sconn) Write(p []byte, gsoSize uint16, ecn protocol.ECN) error {
 	ai := c.remoteAddrInfo.Load()
-	err := c.writePacket(p, ai.addr, ai.oob, gsoSize, ecn)
-	if err != nil && isGSOError(err) {
-		// disable GSO for future calls
-		c.gotGSOError = true
+	// Only multi-packet writes carry UDP_SEGMENT. Never split a path MTU probe.
+	if gsoSize == 0 || len(p) <= int(gsoSize) {
+		return c.writePacket(p, ai.addr, ai.oob, gsoSize, ecn)
+	}
+
+	// Another batch may have disabled GSO while this one was queued.
+	disabled := c.gotGSOError.Load()
+	if !disabled {
+		err := c.writePacket(p, ai.addr, ai.oob, gsoSize, ecn)
+		if err == nil || (!isGSOError(err) && !isSendMsgSizeErr(err)) {
+			return err
+		}
+	}
+
+	var sizeErr error
+	for len(p) > 0 {
+		l := min(len(p), int(gsoSize))
+		if err := c.writePacket(p[:l], ai.addr, ai.oob, 0, ecn); err != nil {
+			if !isSendMsgSizeErr(err) {
+				return err
+			}
+			// The final packet can be shorter and still fit the path MTU.
+			sizeErr = err
+		}
+		p = p[l:]
+	}
+
+	// A packet that failed on its own is not evidence of a GSO failure.
+	if !disabled && sizeErr == nil {
+		c.gotGSOError.Store(true)
 		if c.logger.Debug() {
 			c.logger.Debugf("GSO failed when sending to %s", ai.addr)
 		}
-		// send out the packets one by one
-		for len(p) > 0 {
-			l := min(len(p), int(gsoSize))
-			if err := c.writePacket(p[:l], ai.addr, ai.oob, 0, ecn); err != nil {
-				return err
-			}
-			p = p[l:]
-		}
-		return nil
 	}
-	return err
+	return sizeErr
 }
 
 func (c *sconn) writePacket(p []byte, addr net.Addr, oob []byte, gsoSize uint16, ecn protocol.ECN) error {
@@ -109,7 +126,7 @@ func (c *sconn) WriteTo(b []byte, addr net.Addr, info packetInfo) error {
 func (c *sconn) capabilities() connCapabilities {
 	capabilities := c.rawConn.capabilities()
 	if capabilities.GSO {
-		capabilities.GSO = !c.gotGSOError
+		capabilities.GSO = !c.gotGSOError.Load()
 	}
 	return capabilities
 }

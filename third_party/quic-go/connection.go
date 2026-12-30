@@ -218,7 +218,8 @@ type Conn struct {
 	keepAlivePingSent bool
 	keepAliveInterval time.Duration
 
-	datagramQueue *datagramQueue
+	datagramQueue  *datagramQueue
+	batchDatagrams atomic.Bool
 
 	connStateMutex sync.Mutex
 	connState      ConnectionState
@@ -2629,7 +2630,26 @@ func (c *Conn) sendPacketsWithoutGSO(now monotime.Time) error {
 	}
 }
 
+// EnableDatagramBatching lets fixed-size DATAGRAM senders use UDP segmentation
+// even when the packets fall short of the path MTU. It never waits for a batch.
+func (c *Conn) EnableDatagramBatching() { c.batchDatagrams.Store(true) }
+
+// splitGSOTail moves the last packet to a new batch when it grew (for example,
+// because of an ACK). The original allocation must keep its capacity for Release.
+func splitGSOTail(buf *packetBuffer, size protocol.ByteCount) *packetBuffer {
+	at := buf.Len() - size
+	tail := getLargePacketBuffer()
+	tail.Data = append(tail.Data, buf.Data[at:]...)
+	buf.Data = buf.Data[:at]
+	return tail
+}
+
 func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
+	// One writer owns the queue. Reserve two slots when a packet larger than
+	// the first could force a split. The consumer can only increase that space.
+	queue, _ := c.sendQueue.(*sendQueue)
+	batch := queue != nil && c.batchDatagrams.Load()
+	var segment protocol.ByteCount
 	buf := getLargePacketBuffer()
 	maxSize := c.maxPacketSize()
 
@@ -2658,19 +2678,34 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 			}
 		}
 
+		// Always pack with the path MTU. A smaller limit can discard a queued
+		// DATAGRAM before we find out that it needs a new batch.
+		if segment != 0 && segment < maxSize && size > segment {
+			tail := splitGSOTail(buf, size)
+			c.sendQueue.Send(buf, uint16(segment), ecn)
+			buf, segment = tail, 0
+		}
+		if segment == 0 {
+			segment = maxSize
+			if batch && size >= 1024 {
+				segment = size
+			}
+		}
 		// Don't send more packets in this batch if they require a different ECN marking than the previous ones.
 		nextECN := c.sentPacketHandler.ECNMode(true)
 
 		// Append another packet if
 		// 1. The congestion controller and pacer allow sending more
-		// 2. The last packet appended was a full-size packet
+		// 2. The last packet matched the segment size
 		// 3. The next packet will have the same ECN marking
 		// 4. We still have enough space for another full-size packet in the buffer
-		if !dontSendMore && size == maxSize && nextECN == ecn && buf.Len()+maxSize <= buf.Cap() {
+		if !dontSendMore && size == segment && nextECN == ecn && buf.Len()+maxSize <= buf.Cap() &&
+			(segment == maxSize || len(queue.queue)+2 <= cap(queue.queue)) {
 			continue
 		}
 
-		c.sendQueue.Send(buf, uint16(maxSize), ecn)
+		c.sendQueue.Send(buf, uint16(segment), ecn)
+		segment = 0
 
 		if dontSendMore {
 			return nil

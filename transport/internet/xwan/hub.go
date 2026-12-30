@@ -157,11 +157,11 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	ln, err := transport.Listen(tlsConfig.GetTLSConfig(tls.WithNextProto("h3")), conf)
 	if err != nil {
 		transport.Close()
-		socket.Close()
+		transport.Conn.Close()
 		return nil, err
 	}
 	l := &listener{Listener: ln, validator: validator, masq: masq, params: params, udpIdle: time.Duration(config.UdpIdleTimeout) * time.Second,
-		handler: handler, transport: transport, socket: socket}
+		handler: handler, transport: transport, socket: transport.Conn}
 	go l.accept()
 	return l, nil
 }

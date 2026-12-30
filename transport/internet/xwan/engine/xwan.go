@@ -188,6 +188,10 @@ func (h *serverSession) start(rate int64, window, first uint64, who memoryKey) {
 	} else {
 		h.conn.SetCongestionControl(pace)
 	}
+	// A downstream application can use a QUIC library without this extension.
+	if q, ok := any(h.conn).(interface{ EnableDatagramBatching() }); ok {
+		q.EnableDatagramBatching()
+	}
 	h.box = newOutbox(window, first)
 	stats := h.Stats
 	if stats == nil {
@@ -590,12 +594,19 @@ func (c *Client) receive() {
 	}
 	input := make(chan arrival, 4096)
 	done := ctx.Done()
+	r := newRx(quicPath{c.conn}, c.box.symbol)
+	epoch := r.track.start
 	go func() {
-		r := newRx(quicPath{c.conn}, c.box.symbol)
-		r.recycle = recycle
+		r.recycle, r.dec.recycle = recycle, recycle
+		if recycle {
+			r.inbox = c.box
+		}
 		err := r.run(ctx, input)
 		if recycle {
 			r.dec.clearBefore(r.high)
+			if r.dec.rows != 0 {
+				r.dec.forget()
+			}
 		}
 		c.conn.CloseWithError(closeProtocol, "")
 		if cause := context.Cause(ctx); cause != nil {
@@ -623,7 +634,7 @@ func (c *Client) receive() {
 		if len(b) > 0 && b[0]&kindMask == kindUDP {
 			c.udp.take(b)
 		} else {
-			in := arrival{b, time.Now()}
+			in := arrival{b, time.Since(epoch)}
 			// Only this goroutine sends to input, and it is never closed.
 			// When there is room, a plain send cannot block.
 			if len(input) < cap(input) {
@@ -644,8 +655,8 @@ func (c *Client) receive() {
 }
 
 type arrival struct {
-	data []byte
-	at   time.Time
+	data  []byte
+	since time.Duration // relative to the receiver start, no wall clock per queue slot
 }
 
 // Context ends with the connection.

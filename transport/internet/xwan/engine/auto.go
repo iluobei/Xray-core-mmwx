@@ -193,11 +193,16 @@ func (a *autoRate) current() int64 {
 	if a.base == 0 {
 		return a.rate.Load()
 	}
-	if now := a.now(); a.given > 0 && a.dip == 0 && !a.proven && a.sways(now) {
-		return int64(float64(a.rate.Load()) * (1 - autoSway + 2*autoSway*float64(a.swayed(now))))
+	if a.given > 0 && a.dip == 0 && !a.proven && (a.flight == 0 || a.since-a.run < a.base*3) {
+		if now := a.now(); a.sways(now) {
+			return int64(float64(a.rate.Load()) * (1 - autoSway + 2*autoSway*float64(a.swayed(now))))
+		}
 	}
-	if x := float64(a.now()-a.began) / 1e6 / a.base.Seconds(); (a.given == 0 || a.proven) && a.flight == 0 && x < 1.3 {
-		a.set(a.first * math.Pow(2, x))
+	// No need to read the clock for every paced packet after startup.
+	if a.flight == 0 && (a.given == 0 || a.proven) {
+		if x := float64(a.now()-a.began) / 1e6 / a.base.Seconds(); x < 1.3 {
+			a.set(a.first * math.Pow(2, x))
+		}
 	}
 	return a.rate.Load()
 }
@@ -237,7 +242,7 @@ func (a *autoRate) endQuick() {
 
 func (a *autoRate) quickStart(prev, m *autoMark, rtt time.Duration) {
 	if a.given != 0 || a.known != 0 || a.base == 0 || rtt <= 0 || 2*rtt >= autoLoop ||
-		a.since > 5*autoLoop || a.boost != autoGrow || a.wait != 0 || a.dip != 0 || a.capFor != 0 || a.capEnd > a.since ||
+		a.since-a.run > 5*autoLoop || a.boost != autoGrow || a.wait != 0 || a.dip != 0 || a.capFor != 0 || a.capEnd > a.since ||
 		a.debt > 0 || max(prev.queue, m.queue) > autoTarget/3 {
 		return
 	}
@@ -447,7 +452,14 @@ func (a *autoRate) observe(id, us, total uint32, clean bool) {
 			grown *= math.Pow(1+a.boost, min(a.owed, loop).Seconds()/loop.Seconds())
 			a.owed = 0
 		}
-		rate = max(rate, min(grown, best*3.4))
+		rate = max(rate, min(grown, best*a.growthLimit(loop)))
+		// A short, fresh sample can see the queue rising a full RTT before
+		// the standing-queue test stops growth. Ease off for this report only.
+		if a.given == 0 && a.debt == 0 && step > 0 && step < still &&
+			m.queue > autoTarget/6 && m.queue-prev.queue >= time.Millisecond &&
+			m.sent-prev.sent > 64*autoPacket && ds > 0 && dr > ds*1.05 {
+			rate = min(rate, best)
+		}
 	case a.waits(f, &m):
 		rate = max(rate, a.was)
 	case a.test.from != 0 && int32(a.now()-a.test.to) < 0:
@@ -481,6 +493,15 @@ func (a *autoRate) pause(us uint32, step, loop time.Duration) {
 	}
 }
 
+// A long feedback loop can already have almost another doubling in
+// flight by the time a queue shows up. Limit the lead over delivery.
+func (a *autoRate) growthLimit(loop time.Duration) float64 {
+	if a.given == 0 && loop > autoLoop {
+		return 2.4
+	}
+	return 3.4
+}
+
 // begin prepares for sending again after the application had nothing to send for that long.
 // While the path's rate is not known yet the first round trip counts as that of a start: the rate
 // doubles from what has come through so far. After a long time the path may be another. That
@@ -490,7 +511,21 @@ func (a *autoRate) begin(idle time.Duration) {
 	if idle < a.base {
 		return
 	}
-	first := max(a.least, a.known/2, a.best[0], a.best[1])
+	best := max(a.best[0], a.best[1])
+	first := max(a.least, a.known/2, best)
+	// Brief gaps between requests can interrupt an otherwise clear ramp.
+	// Keep part of its lead, bounded by recent delivery on this connection.
+	if a.given == 0 && a.known == 0 && idle < min(10*a.base, time.Second) &&
+		a.boost > 0 && a.wait == 0 && a.capFor == 0 && a.dip == 0 && a.debt == 0 &&
+		a.n > 1 && a.mark(0).queue < autoTarget/3 {
+		lead := 1.6
+		// Only resume a full startup step when recent delivery already
+		// exceeded the initial pacing ceiling and there is no queue.
+		if best > 64e6 && a.mark(0).queue == 0 && a.boost == autoGrow {
+			lead = 2.2
+		}
+		first = max(first, min(float64(a.rate.Load()), best*lead))
+	}
 	if idle > autoIdle {
 		first = max(a.least, float64(a.rate.Load())/2)
 		a.clock.resumed, a.cutAt = true, a.now()

@@ -15,6 +15,15 @@ The ACK handler only collects packet lists for extended congestion controllers.
 The basic socket reader accepts an optional ReadFromQUIC method for immutable
 peer addresses. Wrapped sockets keep their usual read path. No wire changes.
 
+XWAN servers call EnableDatagramBatching on their connection. On sockets with
+GSO support, equal-sized packets of at least 1024 bytes can share a write even
+below the path MTU. The packer still uses the full path MTU. A shorter segment
+ends the batch, a larger one starts the next batch. Pacing, ECN changes and low
+queue space still end a batch without waiting. Other connections keep the
+original batching policy. A history that has sent a recyclable DATAGRAM
+can compact its retired prefix at append time. Removal does not move live
+entries while the ACK handler is iterating over the history.
+
 Use the same module replacement in any consuming Go main module. To update, compare
 against the pinned module with `go mod download -json github.com/apernet/quic-go@v0.61.1-0.20260806010916-184d081eef3e`
 and reapply the DATAGRAM, ACK and socket changes. Run the tests from the parent module with

@@ -2,9 +2,8 @@ package xwan
 
 import "sync"
 
-// Both ends own their queued stream data. The application can reuse its
-// write buffer immediately, and FEC can retire a packet even with a slow reader.
-// The box mutex protects all queue operations.
+// The send queue copies writes before the application reuses the
+// buffer. A box's mutex protects its queues.
 type byteQueue struct{ first, last *chunk }
 
 type chunk struct {
@@ -62,7 +61,7 @@ func (q *byteQueue) reset() {
 	}
 }
 
-// Only a full original can stay in the decoder history. QUIC calls this
+// Full originals may be shared by the decoder and a stream. QUIC calls this
 // allocator before queuing. Other sizes use ordinary owned byte slices.
 var receivePackets = sync.Pool{New: func() any { return new([maxDatagram]byte) }}
 
@@ -74,7 +73,21 @@ func allocateDatagram(n int) []byte {
 }
 
 // The sender owns a symbol until its entire block has been confirmed.
-var sendSymbols = sync.Pool{New: func() any { return new([symbolSize]byte) }}
+// Allocate incrementally in eight-packet pages. A page never spans two
+// acknowledgement blocks and is returned only after all of its slots retire.
+// The skipped byte plus the seven-byte header aligns each payload
+// to eight bytes. Retransmission writes only the header.
+type sendPage [8][maxDatagram + 1]byte
+
+var sendPages = sync.Pool{New: func() any { return new(sendPage) }}
+
+func (b *txBlock) packet(i int) []byte {
+	page := &b.pages[i/len(sendPage{})]
+	if *page == nil {
+		*page = sendPages.Get().(*sendPage)
+	}
+	return (*page)[i%len(sendPage{})][1:]
+}
 
 // A block is private to tx until its final retirement. Reset timestamps,
 // acknowledgements and repair state as well as all symbol references.
@@ -84,10 +97,9 @@ func (b *txBlock) release() {
 	if b == nil {
 		return
 	}
-	for i := range b.sym {
-		s := &b.sym[i]
-		if cap(s.data) == symbolSize {
-			sendSymbols.Put((*[symbolSize]byte)(s.data[:symbolSize]))
+	for _, p := range b.pages {
+		if p != nil {
+			sendPages.Put(p)
 		}
 	}
 	*b = txBlock{}

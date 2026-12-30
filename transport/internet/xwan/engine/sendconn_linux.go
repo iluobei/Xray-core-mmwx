@@ -51,7 +51,9 @@ func (b *sendBatch) takes(p, oob []byte, addr *net.UDPAddr) bool {
 		bytes.Equal(oob, b.oob) && sameAddr(addr, b.addr)
 }
 
-func sameAddr(a, b *net.UDPAddr) bool { return a.Port == b.Port && a.IP.Equal(b.IP) }
+func sameAddr(a, b *net.UDPAddr) bool {
+	return a.Port == b.Port && a.Zone == b.Zone && a.IP.Equal(b.IP)
+}
 
 // WriteTo is for a wrapper that alters packets, such as obfs.PacketConn.
 func (c *sendConn) WriteTo(p []byte, addr net.Addr) (int, error) {
@@ -77,7 +79,17 @@ func (c *sendConn) WriteMsgUDP(p, oob []byte, addr *net.UDPAddr) (int, int, erro
 	b := &c.pending
 	if b.n == 0 {
 		b.oob, b.addr, b.size = append(b.oob[:0], oob...), addr, len(p)
-		b.closed = segmented(oob) // a batch quic-go made itself
+		b.closed = false
+		// Keep the segment length so that the normal per-packet fallback is
+		// available even if quic-go assembled the batch before calling us.
+		if at, n := udpSegment(b.oob); at >= 0 {
+			b.closed = true
+			if n > 0 && n < len(p) {
+				b.size = n
+				b.n = (len(p) - 1) / n // the common path below counts the last segment
+				b.oob = append(b.oob[:at], b.oob[at+unix.CmsgSpace(2):]...)
+			}
+		}
 	}
 	b.buf = append(b.buf, p...)
 	b.n++
@@ -89,20 +101,24 @@ func (c *sendConn) WriteMsgUDP(p, oob []byte, addr *net.UDPAddr) (int, int, erro
 	return len(p), len(oob), nil
 }
 
-// segmented tells whether oob asks the kernel to split the packet.
-func segmented(oob []byte) bool {
-	for len(oob) >= unix.CmsgLen(0) {
-		h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[0]))
-		if h.Level == unix.IPPROTO_UDP && h.Type == unix.UDP_SEGMENT {
-			return true
+// udpSegment returns the offset and size of a UDP_SEGMENT control.
+// Pass unfamiliar control layouts through untouched.
+func udpSegment(oob []byte) (int, int) {
+	for at := 0; len(oob)-at >= unix.CmsgLen(0); {
+		h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[at]))
+		if h.Len < unix.SizeofCmsghdr || uint64(h.Len) > uint64(len(oob)-at) {
+			break
 		}
 		n := unix.CmsgSpace(int(h.Len) - unix.CmsgLen(0))
-		if n <= 0 || n > len(oob) {
-			return false
+		if n <= 0 || n > len(oob)-at {
+			break
 		}
-		oob = oob[n:]
+		if h.Level == unix.IPPROTO_UDP && h.Type == unix.UDP_SEGMENT && int(h.Len) == unix.CmsgLen(2) {
+			return at, int(binary.NativeEndian.Uint16(oob[at+unix.CmsgLen(0):]))
+		}
+		at += n
 	}
-	return false
+	return -1, 0
 }
 
 func (c *sendConn) flush() {
@@ -112,9 +128,6 @@ func (c *sendConn) flush() {
 		c.taken.Broadcast()
 		c.mu.Unlock()
 		err := c.send(&c.sending)
-		if errors.Is(err, syscall.EPERM) { // Linux may refuse the first write of a socket, golang.org/issue/63322
-			err = c.send(&c.sending)
-		}
 		c.mu.Lock()
 		c.sending.buf, c.sending.n = c.sending.buf[:0], 0
 		if err != nil && !errors.Is(err, syscall.EMSGSIZE) { // that was a probe of the path MTU
@@ -126,28 +139,42 @@ func (c *sendConn) flush() {
 	c.mu.Unlock()
 }
 
+// Linux can refuse the first sendmsg (golang.org/issue/63322).
+// Retry just that write, never the segments already delivered by a fallback.
+func (c *sendConn) writePacket(p, oob []byte, addr *net.UDPAddr) error {
+	_, _, err := c.UDPConn.WriteMsgUDP(p, oob, addr)
+	if errors.Is(err, syscall.EPERM) {
+		_, _, err = c.UDPConn.WriteMsgUDP(p, oob, addr)
+	}
+	return err
+}
+
 func (c *sendConn) send(b *sendBatch) error {
 	gso := b.n > 1 && !c.noGSO
 	if gso {
 		at := len(b.oob)
 		oob := append(b.oob, make([]byte, unix.CmsgSpace(2))...)
+		// Keep the control buffer for the next flush. A fallback sends only the original controls.
+		b.oob = oob[:at]
 		h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[at]))
 		h.Level, h.Type = unix.IPPROTO_UDP, unix.UDP_SEGMENT
 		h.SetLen(unix.CmsgLen(2))
 		binary.NativeEndian.PutUint16(oob[at+unix.CmsgLen(0):], uint16(b.size))
-		_, _, err := c.UDPConn.WriteMsgUDP(b.buf, oob, b.addr)
+		err := c.writePacket(b.buf, oob, b.addr)
 		if !errors.Is(err, syscall.EIO) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.EMSGSIZE) {
 			return err
 		}
 	}
 	if b.n == 1 {
-		_, _, err := c.UDPConn.WriteMsgUDP(b.buf, b.oob, b.addr)
-		return err
+		return c.writePacket(b.buf, b.oob, b.addr)
 	}
 	var failed error
 	for rest := b.buf; len(rest) > 0; {
 		n := min(len(rest), b.size)
-		if _, _, err := c.UDPConn.WriteMsgUDP(rest[:n], b.oob, b.addr); err != nil {
+		if err := c.writePacket(rest[:n], b.oob, b.addr); err != nil {
+			if !errors.Is(err, syscall.EMSGSIZE) {
+				return err
+			}
 			failed = err
 		}
 		rest = rest[n:]

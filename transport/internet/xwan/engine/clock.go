@@ -28,7 +28,7 @@ func newForwardClock() *forwardClock {
 	return &forwardClock{ring: make([]sentStamp, 1024)}
 }
 
-func (c *forwardClock) mark(id uint32, size int, idle time.Duration) {
+func (c *forwardClock) mark(id uint32, size int, idle time.Duration, now time.Time) {
 	if n := uint32(len(c.ring)); id-c.last >= n && n < maxWindow {
 		bigger := make([]sentStamp, 2*n)
 		for _, s := range c.ring {
@@ -39,7 +39,7 @@ func (c *forwardClock) mark(id uint32, size int, idle time.Duration) {
 		c.ring = bigger
 	}
 	c.sent += uint32(size + 52)
-	*c.stamp(id) = sentStamp{id, uint32(time.Since(c.origin).Microseconds()), uint32(idle.Microseconds()), c.sent}
+	*c.stamp(id) = sentStamp{id, uint32(now.Sub(c.origin).Microseconds()), uint32(idle.Microseconds()), c.sent}
 }
 
 func (c *forwardClock) stamp(id uint32) *sentStamp { return &c.ring[id&uint32(len(c.ring)-1)] }

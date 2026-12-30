@@ -138,7 +138,7 @@ func TestLongConnection(t *testing.T) {
 			in, out := newInbox(1<<22, 1<<22), newOutbox(1<<30, 1<<30)
 			r := newRx(&wire{loss: .2, rng: mrand.New(mrand.NewSource(1)), to: func(b []byte) { reports <- b }}, in.symbol)
 			r.base, r.high, r.dec.kept, r.track.latest, r.track.retire = begin.symbol, begin.symbol, begin.symbol, begin.serial, begin.serial
-			s := &tx{path: &wire{loss: .2, rng: mrand.New(mrand.NewSource(2)), to: func(b []byte) { input <- arrival{b, time.Now()} }}, gate: discard{},
+			s := &tx{path: &wire{loss: .2, rng: mrand.New(mrand.NewSource(2)), to: func(b []byte) { input <- arrival{b, time.Since(r.track.start)} }}, gate: discard{},
 				rate: newAutoRate(newForwardClock(), func() time.Duration { return 50 * time.Millisecond }), box: out, window: 4000, stats: new(Stats),
 				serial: begin.serial, next: begin.symbol, base: begin.symbol, floor: begin.symbol, flushed: begin.symbol}
 			s.rate.given = 50e6
@@ -266,7 +266,7 @@ func TestFallingBehind(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())
 			input, done := make(chan arrival, len(packets)), make(chan error)
 			for _, b := range packets {
-				input <- arrival{b, time.Now().Add(-ago)}
+				input <- arrival{b, time.Since(r.track.start) - ago}
 			}
 			go func() { done <- r.run(ctx, input) }()
 			time.Sleep(200 * time.Millisecond)

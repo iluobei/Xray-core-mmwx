@@ -6,12 +6,14 @@ import (
 	"slices"
 
 	"github.com/apernet/quic-go/internal/protocol"
+	"github.com/apernet/quic-go/internal/wire"
 )
 
 const maxSkippedPackets = 4
 
 type sentPacketHistory struct {
 	packets          []*packet
+	storage          []*packet // full backing array after sending a recyclable DATAGRAM
 	pathProbePackets []packetWithPacketNumber
 	skippedPackets   []protocol.PacketNumber
 
@@ -47,10 +49,31 @@ func (h *sentPacketHistory) checkSequentialPacketNumberUse(pn protocol.PacketNum
 	}
 }
 
+// Reclaim the unused prefix on append only. Remove and DeclareLost may be
+// called while Packets is walking the same array and must not move entries.
+func (h *sentPacketHistory) appendPacket(p *packet) {
+	n := len(h.packets)
+	if n < cap(h.packets) || h.storage == nil {
+		h.packets = append(h.packets, p)
+		return
+	}
+	// Amortize the copy. Let append right-size histories after a large burst.
+	size := len(h.storage)
+	if n <= 3*size/4 && (size <= 1024 || n >= size/8) {
+		copy(h.storage, h.packets)
+		for i := n; i < size; i++ {
+			h.storage[i] = nil
+		}
+		h.packets = h.storage[:n]
+	}
+	h.packets = append(h.packets, p)
+	h.storage = h.packets[:cap(h.packets)]
+}
+
 func (h *sentPacketHistory) SkippedPacket(pn protocol.PacketNumber) {
 	h.checkSequentialPacketNumberUse(pn)
 	if len(h.packets) > 0 {
-		h.packets = append(h.packets, nil)
+		h.appendPacket(nil)
 	}
 	if len(h.skippedPackets) == maxSkippedPackets {
 		h.skippedPackets = slices.Delete(h.skippedPackets, 0, 1)
@@ -60,7 +83,12 @@ func (h *sentPacketHistory) SkippedPacket(pn protocol.PacketNumber) {
 
 func (h *sentPacketHistory) SentPacket(pn protocol.PacketNumber, p *packet) {
 	h.checkSequentialPacketNumberUse(pn)
-	h.packets = append(h.packets, p)
+	if h.storage == nil && len(p.StreamFrames) == 0 && len(p.Frames) == 1 && cap(p.Frames) == 1 && p.Frames[0].Handler == nil {
+		if f, ok := p.Frames[0].Frame.(*wire.DatagramFrame); ok && f.Recyclable && !f.Pooled {
+			h.storage = h.packets[:cap(h.packets)]
+		}
+	}
+	h.appendPacket(p)
 	if p.Outstanding() {
 		h.numOutstanding++
 	}
@@ -68,7 +96,7 @@ func (h *sentPacketHistory) SentPacket(pn protocol.PacketNumber, p *packet) {
 
 func (h *sentPacketHistory) SentPathProbePacket(pn protocol.PacketNumber, p *packet) {
 	h.checkSequentialPacketNumberUse(pn)
-	h.packets = append(h.packets, &packet{isPathProbePacket: true})
+	h.appendPacket(&packet{isPathProbePacket: true})
 	h.pathProbePackets = append(h.pathProbePackets, packetWithPacketNumber{PacketNumber: pn, packet: p})
 }
 
@@ -152,16 +180,9 @@ func (h *sentPacketHistory) Remove(pn protocol.PacketNumber) error {
 		}
 	}
 	h.packets[idx] = nil
-	// clean up all skipped packets directly before this packet number
-	var hasPacketBefore bool
-	for idx > 0 {
-		idx--
-		if h.packets[idx] != nil {
-			hasPacketBefore = true
-			break
-		}
-	}
-	if !hasPacketBefore {
+	// cleanupStart maintains a non-nil first entry. Scanning backward on
+	// each ACK after a gap would repeatedly visit the same empty slots.
+	if idx == 0 {
 		h.cleanupStart()
 	}
 	if len(h.packets) > 0 && h.packets[0] == nil {

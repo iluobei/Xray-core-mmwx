@@ -84,7 +84,7 @@ func (c *client) dial(ctx context.Context) (*engine.Client, error) {
 		}
 		release := func() {
 			transport.Close()
-			socket.Close()
+			transport.Conn.Close()
 		}
 		conn, err := transport.DialEarly(ctx, addr, t, q)
 		if err != nil {

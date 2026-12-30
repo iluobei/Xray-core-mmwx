@@ -274,7 +274,8 @@ func decoderVector(t *testing.T, name string, seed uint64, count int, loss float
 		if send.blocks[id/blockSize] == nil {
 			send.blocks[id/blockSize] = new(txBlock)
 		}
-		send.blocks[id/blockSize].sym[id%blockSize].data = vectorSymbol(id)
+		b := send.blocks[id/blockSize]
+		b.sym[id%blockSize].size = uint16(copy(b.packet(id % blockSize)[engineHeader:], vectorSymbol(id)))
 		send.next++
 		if err := send.sendSymbol(id); err != nil {
 			t.Fatal(err)

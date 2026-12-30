@@ -31,12 +31,13 @@ const (
 )
 
 type txSymbol struct {
-	data   []byte // without the zeros at its end; its capacity is that of a whole symbol
+	size   uint16 // bytes of payload, without the zero padding
 	serial uint32 // that of the last packet that may bring it
 	at     time.Time
 }
 
 type txBlock struct {
+	pages   [blockSize / len(sendPage{})]*sendPage
 	sym     [blockSize]txSymbol
 	serial  uint32 // that of the last packet that may bring any of it
 	queued  uint64 // symbols that wait to be sent again
@@ -63,18 +64,19 @@ type tx struct {
 	stats  *Stats
 	known  memory
 
-	gf         gfKernel
-	blocks     map[int]*txBlock
-	base, next int
-	floor      int // no new check goes further back
-	flushed    int // symbols before this have had their last checks
-	serial     uint32
-	credit     int // per mille of a check
-	urgent     []txItem
-	state      report
-	reports    int
-	lossAvg    float64 // the loss rate over the last 32 reports, faster when it falls
-	runAvg     float64
+	gf                   gfKernel
+	blocks               map[int]*txBlock
+	base, next           int
+	floor                int // no new check goes further back
+	flushed              int // symbols before this have had their last checks
+	serial               uint32
+	checkRate, checkSpan int
+	credit               int // per mille of a check
+	urgent               []txItem
+	state                report
+	reports              int
+	lossAvg              float64 // the loss rate over the last 32 reports, faster when it falls
+	runAvg               float64
 
 	started   bool
 	paceNext  time.Time
@@ -96,7 +98,7 @@ func (t *tx) packet(size int) {
 	if !t.idleSince.IsZero() {
 		idle += now.Sub(t.idleSince)
 	}
-	t.rate.clock.mark(t.serial, size, idle)
+	t.rate.clock.mark(t.serial, size, idle, now)
 	t.sent, t.small = now, size < smallPacket
 	t.stats.Packets.Add(1)
 	t.pace(now, size+52+int(t.box.other.Swap(0)))
@@ -127,9 +129,10 @@ func (t *tx) sendSymbol(id int) error {
 	b := t.blocks[id/blockSize]
 	s := &b.sym[id%blockSize]
 	t.serial++
-	putOriginal(t.buf[:], t.serial, id)
-	n := engineHeader + copy(t.buf[engineHeader:], s.data)
-	if err := t.path.SendDatagram(t.buf[:n]); err != nil {
+	p := b.packet(id % blockSize)
+	putOriginal(p, t.serial, id)
+	n := engineHeader + int(s.size)
+	if err := t.path.SendDatagram(p[:n]); err != nil {
 		return err
 	}
 	t.packet(n)
@@ -156,7 +159,8 @@ func (t *tx) sendCheck(end, span int, sparse bool) error {
 		b := t.blocks[id/blockSize]
 		for stop := min(end, id-id%blockSize+blockSize); id < stop; id++ {
 			if c := slidingCoeff(t.serial, end-1-id, sparse); c != 0 {
-				data := b.sym[id%blockSize].data
+				i := id % blockSize
+				data := b.packet(i)[engineHeader:][:b.sym[i].size]
 				t.gf.addScaled(payload, data, c)
 				n = max(n, len(data))
 			}
@@ -228,17 +232,27 @@ func (t *tx) stepUrgent(most int) error {
 
 // stepNew sends new symbols, and after each the checks that fall due.
 func (t *tx) stepNew(most int) error {
+	// Reports are processed by this same goroutine between bursts.
+	rate, span := t.checkRate, t.checkSpan
 	for sent := 0; sent < most && t.next-t.base < t.window; {
 		if sent > 0 && t.paceWait() > 0 {
 			return nil
 		}
-		buf := sendSymbols.Get().(*[symbolSize]byte)
-		data := t.box.fill(buf[:0])
+		id := t.next
+		b := t.blocks[id/blockSize]
+		if b == nil {
+			b = sendBlocks.Get().(*txBlock)
+			t.blocks[id/blockSize] = b
+		}
+		p := b.packet(id % blockSize)
+		data := t.box.fill(p[engineHeader:engineHeader])
 		if len(data) == 0 {
-			sendSymbols.Put(buf)
 			return nil
 		}
-		now := time.Now()
+		var now time.Time
+		if t.next == t.base || !t.started {
+			now = time.Now()
+		}
 		if t.next == t.base {
 			t.resumed = now
 		}
@@ -248,19 +262,13 @@ func (t *tx) stepNew(most int) error {
 			least, _, _ := t.path.RTT()
 			t.rate.start(now, least)
 		}
-		id := t.next
-		b := t.blocks[id/blockSize]
-		if b == nil {
-			b = sendBlocks.Get().(*txBlock)
-			t.blocks[id/blockSize] = b
-		}
-		b.sym[id%blockSize].data = data
+		b.sym[id%blockSize].size = uint16(len(data))
 		t.next++
 		if err := t.sendSymbol(id); err != nil {
 			return err
 		}
+
 		sent++
-		rate, span := t.budget()
 		// Many checks over long spans are most of the work at a high rate. There a loss does
 		// not wait long for a check that takes it in.
 		sparse := rate >= 100 && t.rate.current() >= sparseFrom
@@ -275,21 +283,27 @@ func (t *tx) stepNew(most int) error {
 	return nil
 }
 
-// budget is how many checks to send per thousand symbols, and over how many of them each. What
-// slidingBudget adds to the loss rate buys little on a short path, where a shortfall is made up
-// for a round trip later: nothing of it is spent below 60 ms, all of it from 300 ms on.
-func (t *tx) budget() (perMille, span int) {
-	perMille, span = slidingBudget(t.state.loss, t.state.run)
-	if t.state.loss <= 0 {
-		return perMille, span
+// Use the loss and RTT of the same report for every repair it triggers.
+// At most one RTT sample is needed per report, even with many holes.
+func (t *tx) refreshBudget(least time.Duration) {
+	rate, span := slidingBudget(t.state.loss, t.state.run)
+	loss := min(600, t.state.loss)
+	if loss > 0 {
+		if need := (1000*loss + 999 - loss) / (1000 - loss); rate > need {
+			scale := min(1, max(0, float64(least-60*time.Millisecond)/float64(240*time.Millisecond)))
+			rate = need + int(scale*float64(rate-need))
+		}
+		// The oldest hole holds back both the history and the sender's
+		// unacknowledged blocks. Spend a small extra margin only if the
+		// receiver is already many packets past a gap on a fast short path.
+		if least > 0 && least <= 100*time.Millisecond && t.rate.rate.Load() >= sparseFrom && t.state.high-t.state.base >= 4*blockSize && loss <= 80 && t.state.run < 4 {
+			span = min(span, 96)
+			if loss >= 8 && loss <= 35 && t.state.run <= 1 {
+				rate += min(loss, 18)
+			}
+		}
 	}
-	loss := min(t.state.loss, 600)
-	if need := (1000*loss + 999 - loss) / (1000 - loss); perMille > need {
-		least, _, _ := t.path.RTT()
-		scale := min(1, max(0, float64(least-60*time.Millisecond)/float64(240*time.Millisecond)))
-		perMille = need + int(scale*float64(perMille-need))
-	}
-	return perMille, span
+	t.checkRate, t.checkSpan = rate, span
 }
 
 // unknownLoss is assumed at the end of what there was to send until the first loss rate comes. A
@@ -309,7 +323,7 @@ func (t *tx) flush() {
 	if float64(n)*p < 0.05 {
 		return
 	}
-	rate, _ := t.budget()
+	rate := t.checkRate
 	span := min(n, 256)
 	count := binomialParity(span, p, 2.3) - span*rate/1000
 	if run >= 4 {
@@ -330,7 +344,9 @@ func (t *tx) flush() {
 
 // take handles a report.
 func (t *tx) take(msg []byte) error {
-	r, err := parseReport(msg, t.next, t.serial)
+	// The previous holes have already been applied to the repair queue.
+	t.state.holes = t.state.holes[:0]
+	r, err := parseReportInto(msg, t.next, t.serial, t.state.holes)
 	if err != nil {
 		return err
 	}
@@ -352,12 +368,11 @@ func (t *tx) take(msg []byte) error {
 	t.state = r
 	t.follow(r.loss, r.run)
 
-	missing := make(map[int]uint64, len(r.holes))
-	for _, h := range r.holes {
-		missing[h.block] = h.mask
+	if len(t.urgent) != 0 {
+		t.prune()
 	}
-	t.prune(missing)
 	least, _, _ := t.path.RTT()
+	t.refreshBudget(least)
 	if r.quiet > max(400*time.Millisecond, least*3/4) {
 		t.floor = t.next // checks over what an outage took would help nobody
 	}
@@ -396,7 +411,7 @@ func (t *tx) lost(id int, b *txBlock, r report, seen time.Time, least time.Durat
 		return false
 	}
 	after := int(r.echo - last)
-	if rate, span := t.budget(); t.dry.IsZero() && rate > 0 && id >= t.next-span+blockSize && r.quiet < least/4 {
+	if rate, span := t.checkRate, t.checkSpan; t.dry.IsZero() && rate > 0 && id >= t.next-span+blockSize && r.quiet < least/4 {
 		grace := 112
 		if r.run >= 4 {
 			grace = 148
@@ -430,8 +445,27 @@ func (t *tx) repair(g int, b *txBlock, lost uint64) {
 	}
 }
 
+// Report holes are strictly ordered and bounded by maxHoles. A binary
+// search avoids a temporary map for every report with pending repairs.
+func (r *report) missing(block int) uint64 {
+	lo, hi := 0, len(r.holes)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		h := r.holes[mid]
+		switch {
+		case h.block < block:
+			lo = mid + 1
+		case h.block > block:
+			hi = mid
+		default:
+			return h.mask
+		}
+	}
+	return 0
+}
+
 // prune drops what is no longer needed from the queue.
-func (t *tx) prune(missing map[int]uint64) {
+func (t *tx) prune() {
 	kept := t.urgent[:0]
 	for _, it := range t.urgent {
 		switch {
@@ -440,12 +474,12 @@ func (t *tx) prune(missing map[int]uint64) {
 				continue
 			}
 		case it.span > 0:
-			if g := (it.id - 1) / blockSize; it.id <= t.base || missing[g]&it.mask == 0 {
+			if g := (it.id - 1) / blockSize; it.id <= t.base || t.state.missing(g)&it.mask == 0 {
 				continue
 			}
 		case it.id < t.base:
 			continue
-		case it.id < t.state.high && missing[it.id/blockSize]>>(it.id%blockSize)&1 == 0:
+		case it.id < t.state.high && t.state.missing(it.id/blockSize)>>(it.id%blockSize)&1 == 0:
 			t.blocks[it.id/blockSize].queued &^= 1 << (it.id % blockSize)
 			continue
 		}
@@ -503,6 +537,8 @@ func (t *tx) run(ctx context.Context, reports <-chan []byte) error {
 	}()
 	if t.known.rate > 0 {
 		t.state.loss, t.state.run, t.rate.known = t.known.loss, t.known.run, t.known.rate
+		least, _, _ := t.path.RTT()
+		t.refreshBudget(least)
 	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
@@ -550,7 +586,7 @@ func (t *tx) run(ctx context.Context, reports <-chan []byte) error {
 				if len(t.urgent) > 0 {
 					err = t.stepUrgent(4)
 				} else {
-					err = t.stepNew(4)
+					err = t.stepNew(12)
 				}
 				if err != nil {
 					return err
