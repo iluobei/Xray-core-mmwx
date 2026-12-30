@@ -16,6 +16,7 @@ var MaxDatagramSize protocol.ByteCount = 16383
 // A DatagramFrame is a DATAGRAM frame
 type DatagramFrame struct {
 	DataLenPresent bool
+	Recyclable     bool   // descriptor acquired from the sender pool, independent of payload ownership
 	Pooled         bool   // only set by SendDatagram on owned, pool-backed payloads
 	sentLen        uint16 // for length accounting after releasing the payload
 	Data           []byte

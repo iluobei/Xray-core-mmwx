@@ -67,10 +67,10 @@ type gfTerm struct {
 // and rows are dense over these columns. Coefficients are worked out before any payload is
 // touched, so an equation that brings nothing new costs next to nothing.
 type slidingDecoder struct {
-	history [maxWindow + slidingMaxSpan]slidingHistEntry
-	cols    [maxWindow]slidingCol // by column, modulo its length
-	next    int                   // the next column to give out
-	end     int                   // symbols before this have arrived or have a column
+	history []slidingHistEntry
+	cols    [maxWindow / columnPage]*[columnPage]slidingCol
+	next    int // the next column to give out
+	end     int // symbols before this have arrived or have a column
 	rows    int
 	kept    int // symbols before this are no longer kept
 	gf      gfKernel
@@ -78,9 +78,22 @@ type slidingDecoder struct {
 	terms   []gfTerm // scratch: what to add up for its payload
 }
 
+// The history doubles up to the final non-power-of-two window cap.
+func (d *slidingDecoder) slot(id int) int {
+	n := len(d.history)
+	if n == maxWindow+slidingMaxSpan {
+		return id % (maxWindow + slidingMaxSpan)
+	}
+	return id & (n - 1)
+}
+
 func (d *slidingDecoder) clearBefore(id int) {
+	if len(d.history) == 0 {
+		d.kept = max(d.kept, id)
+		return
+	}
 	for ; d.kept < id; d.kept++ {
-		if h := &d.history[d.kept%len(d.history)]; h.id == d.kept {
+		if h := &d.history[d.slot(d.kept)]; h.id == d.kept {
 			if h.packet != nil {
 				receivePackets.Put(h.packet)
 			}
@@ -91,16 +104,52 @@ func (d *slidingDecoder) clearBefore(id int) {
 
 // forget drops all equations. What is missing stays so.
 func (d *slidingDecoder) forget() {
-	for i := range d.cols {
-		d.cols[i].row = nil
+	for _, page := range d.cols {
+		if page != nil {
+			for i := range page {
+				page[i].row = nil
+			}
+		}
 	}
 	d.rows = 0
 }
 
-func (d *slidingDecoder) col(i int) *slidingCol { return &d.cols[i%len(d.cols)] }
+const columnPage = 256
+
+func (d *slidingDecoder) col(i int) *slidingCol {
+	i %= maxWindow
+	page := &d.cols[i/columnPage]
+	if *page == nil {
+		*page = new([columnPage]slidingCol)
+	}
+	return &(*page)[i%columnPage]
+}
+
+// A clean path keeps only the recent repair span. Accommodate gaps without
+// shrinking the protocol window. Re-index live entries by absolute symbol ID:
+// after wrapping, a slot can have a different index in a larger ring.
+func (d *slidingDecoder) reserve(end int) {
+	need := end - d.kept
+	if need <= len(d.history) {
+		return
+	}
+	size := max(1024, len(d.history)*2)
+	for size < need {
+		size *= 2
+	}
+	buf := make([]slidingHistEntry, min(size, maxWindow+slidingMaxSpan))
+	for i := range d.history {
+		entry := d.history[i]
+		if entry.id >= d.kept && entry.id%len(d.history) == i {
+			buf[entry.id%len(buf)] = entry
+		}
+	}
+	d.history = buf
+}
 
 func (d *slidingDecoder) original(id int, b []byte, deliver func(int, []byte)) {
-	h := &d.history[id%len(d.history)]
+	d.reserve(id + 1)
+	h := &d.history[d.slot(id)]
 	if h.id == id && h.data != nil {
 		return
 	}
@@ -145,7 +194,7 @@ func (d *slidingDecoder) settle(i int, p *slidingRow, deliver func(int, []byte))
 }
 
 func (d *slidingDecoder) solved(id int, b []byte, deliver func(int, []byte)) {
-	d.history[id%len(d.history)] = slidingHistEntry{id: id, data: (*[symbolSize]byte)(b)}
+	d.history[d.slot(id)] = slidingHistEntry{id: id, data: (*[symbolSize]byte)(b)}
 	deliver(id, b)
 }
 
@@ -154,8 +203,9 @@ func (d *slidingDecoder) check(serial uint32, end, span int, sparse bool, floor 
 	if end <= floor || span <= 0 || span > slidingMaxSpan || start < 0 {
 		return
 	}
+	d.reserve(end)
 	for id := max(d.end, floor); id < end; id++ {
-		if h := &d.history[id%len(d.history)]; h.id != id || h.data == nil {
+		if h := &d.history[d.slot(id)]; h.id != id || h.data == nil {
 			*h = slidingHistEntry{id: id, col: d.next}
 			*d.col(d.next) = slidingCol{id: id}
 			d.next++
@@ -170,7 +220,7 @@ func (d *slidingDecoder) check(serial uint32, end, span int, sparse bool, floor 
 		if c == 0 {
 			continue
 		}
-		h := &d.history[id%len(d.history)]
+		h := &d.history[d.slot(id)]
 		switch {
 		case h.id != id:
 			return // no longer kept
@@ -282,7 +332,7 @@ func (d *slidingDecoder) need(blockID int, mask uint64) uint64 {
 	baseID := blockID * blockSize
 	for m := mask; m != 0; m &= m - 1 {
 		i := bits.TrailingZeros64(m)
-		h := &d.history[(baseID+i)%len(d.history)]
+		h := &d.history[d.slot(baseID+i)]
 		if h.id == baseID+i && h.data == nil && baseID+i < d.end && d.col(h.col).row != nil {
 			mask &^= 1 << i
 		}

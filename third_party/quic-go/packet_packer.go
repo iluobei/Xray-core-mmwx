@@ -737,7 +737,7 @@ func (p *packetPacker) composeNextPacket(
 		if f := p.datagramQueue.Peek(); f != nil {
 			size := f.Length(v)
 			if size <= maxPayloadSize-pl.length { // DATAGRAM frame fits
-				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f})
+				pl.frames = ackhandler.DatagramFrames(f)
 				pl.length += size
 				p.datagramQueue.Pop()
 				p.peekTimes = 0

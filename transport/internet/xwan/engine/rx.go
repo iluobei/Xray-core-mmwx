@@ -109,7 +109,7 @@ func (r *rx) take(b []byte, now time.Time) error {
 		if !r.has(id) {
 			r.dec.original(id, padded(b[engineHeader:]), r.symbol)
 			if owned != nil {
-				r.dec.history[id%len(r.dec.history)].packet = owned
+				r.dec.history[r.dec.slot(id)].packet = owned
 				owned = nil
 			}
 		}
@@ -211,10 +211,11 @@ func (r *rx) interval(now time.Time) time.Duration {
 func (r *rx) run(ctx context.Context, input <-chan arrival) error {
 	tick := time.NewTicker(4 * time.Millisecond)
 	defer tick.Stop()
+	done := ctx.Done()
 	ticking := true
 	for {
 		select {
-		case <-ctx.Done():
+		case <-done:
 			return ctx.Err()
 		case <-tick.C:
 			now := time.Now()

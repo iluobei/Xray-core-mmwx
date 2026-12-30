@@ -459,7 +459,10 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 
 	pnSpace.largestAcked = max(pnSpace.largestAcked, largestAcked)
 
-	h.detectLostPackets(rcvTime, encLevel)
+	// Use one controller for this event even if another goroutine switches it.
+	// Ordinary controllers only consume the per-packet callbacks.
+	cex, extended := cc.(congestion.SendAlgorithmEx)
+	h.detectLostPackets(rcvTime, encLevel, cc, extended)
 	h.ackedPacketsInfo = h.ackedPacketsInfo[:0]
 	if encLevel == protocol.Encryption1RTT {
 		h.detectLostPathProbes(rcvTime)
@@ -468,10 +471,12 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 	for _, p := range ackedPackets {
 		if p.includedInBytesInFlight {
 			cc.OnPacketAcked(p.PacketNumber, p.Length, priorInFlight, rcvTime)
-			h.ackedPacketsInfo = append(h.ackedPacketsInfo, congestionExt.AckedPacketInfo{
-				PacketNumber: congestionExt.PacketNumber(p.PacketNumber),
-				BytesAcked:   congestionExt.ByteCount(p.Length),
-			})
+			if extended {
+				h.ackedPacketsInfo = append(h.ackedPacketsInfo, congestionExt.AckedPacketInfo{
+					PacketNumber: congestionExt.PacketNumber(p.PacketNumber),
+					BytesAcked:   congestionExt.ByteCount(p.Length),
+				})
+			}
 		}
 		if p.EncryptionLevel == protocol.Encryption1RTT {
 			acked1RTTPacket = true
@@ -482,7 +487,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 		}
 	}
 
-	if cex, ok := h.getCongestionControl().(congestion.SendAlgorithmEx); ok &&
+	if extended &&
 		(len(h.ackedPacketsInfo) != 0 || len(h.lostPacketsInfo) != 0) {
 		cex.OnCongestionEventEx(priorInFlight, rcvTime, h.ackedPacketsInfo, h.lostPacketsInfo)
 	}
@@ -824,7 +829,7 @@ func (h *sentPacketHandler) detectLostPathProbes(now monotime.Time) {
 	}
 }
 
-func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protocol.EncryptionLevel) {
+func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protocol.EncryptionLevel, cc congestion.SendAlgorithmWithDebugInfos, extended bool) {
 	h.lostPacketsInfo = h.lostPacketsInfo[:0]
 	pnSpace := h.getPacketNumberSpace(encLevel)
 	pnSpace.lossTime = 0
@@ -837,8 +842,6 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 
 	// Packets sent before this time are deemed lost.
 	lostSendTime := now.Add(-lossDelay)
-
-	cc := h.getCongestionControl()
 
 	priorInFlight := h.bytesInFlight
 	for pn, p := range pnSpace.history.Packets() {
@@ -899,10 +902,12 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				if !p.IsPathMTUProbePacket {
 					cc.OnCongestionEvent(pn, p.Length, priorInFlight)
 				}
-				h.lostPacketsInfo = append(h.lostPacketsInfo, congestionExt.LostPacketInfo{
-					PacketNumber: congestionExt.PacketNumber(pn),
-					BytesLost:    congestionExt.ByteCount(p.Length),
-				})
+				if extended {
+					h.lostPacketsInfo = append(h.lostPacketsInfo, congestionExt.LostPacketInfo{
+						PacketNumber: congestionExt.PacketNumber(pn),
+						BytesLost:    congestionExt.ByteCount(p.Length),
+					})
+				}
 				if encLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
 					h.ecnTracker.LostPacket(pn)
 				}
@@ -932,9 +937,11 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 			})
 		}
 		// Early retransmit or time loss detection
-		h.detectLostPackets(now, encLevel)
+		cc := h.getCongestionControl()
+		cex, extended := cc.(congestion.SendAlgorithmEx)
+		h.detectLostPackets(now, encLevel, cc, extended)
 
-		if cex, ok := h.getCongestionControl().(congestion.SendAlgorithmEx); ok &&
+		if extended &&
 			len(h.lostPacketsInfo) != 0 {
 			cex.OnCongestionEventEx(priorInFlight, now, nil, h.lostPacketsInfo)
 		}

@@ -589,6 +589,7 @@ func (c *Client) receive() {
 		q.SetDatagramAllocator(allocateDatagram)
 	}
 	input := make(chan arrival, 4096)
+	done := ctx.Done()
 	go func() {
 		r := newRx(quicPath{c.conn}, c.box.symbol)
 		r.recycle = recycle
@@ -622,9 +623,20 @@ func (c *Client) receive() {
 		if len(b) > 0 && b[0]&kindMask == kindUDP {
 			c.udp.take(b)
 		} else {
-			select {
-			case input <- arrival{b, time.Now()}:
-			case <-ctx.Done():
+			in := arrival{b, time.Now()}
+			// Only this goroutine sends to input, and it is never closed.
+			// When there is room, a plain send cannot block.
+			if len(input) < cap(input) {
+				select {
+				case <-done:
+				default:
+					input <- in
+				}
+			} else {
+				select {
+				case input <- in:
+				case <-done:
+				}
 			}
 		}
 		sock.took()

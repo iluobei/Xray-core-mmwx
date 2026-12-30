@@ -54,6 +54,7 @@ func getPacket() *packet {
 // We currently only return Packets back into the pool when they're acknowledged (not when they're lost).
 // This simplifies the code, and gives the vast majority of the performance benefit we can gain from using the pool.
 func putPacket(p *packet) {
+	recycleDatagramFrames(p.Frames)
 	p.Frames = nil
 	p.StreamFrames = nil
 	packetPool.Put(p)

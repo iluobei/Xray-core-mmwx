@@ -3,6 +3,7 @@ package xwan
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,7 @@ type feedbackConn struct {
 	net.PacketConn
 	mu    sync.Mutex
 	meter feedbackMeter
+	peer  atomic.Pointer[feedbackPeer]
 
 	queued  atomic.Int64  // packets handed to quic-go whose datagram the receiver has not taken yet
 	waiting atomic.Bool   // it has taken all there were
@@ -52,6 +54,9 @@ func (f *feedbackConn) LocalAddr() net.Addr { return feedbackAddr{f.PacketConn.L
 // hold waits for the receiver to catch up. After 50 ms without room one packet goes
 // through all the same: a stalled reader must not cost the connection.
 func (f *feedbackConn) hold() {
+	if f.queued.Load() < maxQueued {
+		return
+	}
 	idle := false
 	for begin := time.Now(); f.queued.Load() >= maxQueued && time.Since(begin) < 50*time.Millisecond; {
 		select {
@@ -126,6 +131,38 @@ func (m *feedbackMeter) wait(now time.Time, n int) time.Duration {
 func (f *feedbackConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	f.hold()
 	n, a, err := f.PacketConn.ReadFrom(b)
+	f.received(n)
+	return n, a, err
+}
+
+type feedbackPeer struct {
+	key  netip.AddrPort
+	addr *net.UDPAddr
+}
+
+// ReadFromQUIC is for the transport's read-only use. Public PacketConn
+// reads still give callers their own addresses. Don't bypass ReadFrom on
+// wrappers (e.g. obfuscation). Never mutate an address on peer migration.
+func (f *feedbackConn) ReadFromQUIC(b []byte) (int, net.Addr, error) {
+	udp, ok := f.PacketConn.(*net.UDPConn)
+	if !ok {
+		return f.ReadFrom(b)
+	}
+	f.hold()
+	n, key, err := udp.ReadFromUDPAddrPort(b)
+	f.received(n)
+	if !key.IsValid() {
+		return n, nil, err
+	}
+	p := f.peer.Load()
+	if p == nil || p.key != key {
+		p = &feedbackPeer{key: key, addr: net.UDPAddrFromAddrPort(key)}
+		f.peer.Store(p)
+	}
+	return n, p.addr, err
+}
+
+func (f *feedbackConn) received(n int) {
 	if n > 0 && !f.known.Load() {
 		f.known.Store(true)
 	}
@@ -135,7 +172,6 @@ func (f *feedbackConn) ReadFrom(b []byte) (int, net.Addr, error) {
 		f.meter.observe(time.Now(), n)
 		f.mu.Unlock()
 	}
-	return n, a, err
 }
 
 func (f *feedbackConn) WriteTo(b []byte, a net.Addr) (int, error) {

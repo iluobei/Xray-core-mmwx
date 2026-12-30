@@ -3064,17 +3064,18 @@ func (c *Conn) SendDatagram(p []byte) error {
 		return errors.New("datagram support disabled")
 	}
 
-	f := &wire.DatagramFrame{DataLenPresent: true}
+	header := wire.DatagramFrame{DataLenPresent: true}
 	maxDatagramFrameSize := c.peerMaxDatagramFrameSize()
 	// The payload size estimate is conservative.
 	// Under many circumstances we could send a few more bytes.
 	maxDataLen := min(
-		f.MaxDataLen(maxDatagramFrameSize, c.version),
+		header.MaxDataLen(maxDatagramFrameSize, c.version),
 		protocol.ByteCount(c.maxPayloadSizeEstimate.Load()),
 	)
 	if protocol.ByteCount(len(p)) > maxDataLen {
 		return &DatagramTooLargeError{MaxDatagramPayloadSize: int64(maxDataLen)}
 	}
+	f := ackhandler.NewOutgoingDatagram()
 	f.Data, f.Pooled = copyDatagram(p)
 	if err := c.datagramQueue.Add(f); err != nil {
 		releaseDatagram(f.ReleasePayload())

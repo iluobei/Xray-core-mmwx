@@ -76,6 +76,25 @@ func (x *inbox) symbol(b []byte) error {
 	}
 }
 
+// On a lossy path a single hole can put many full records out of order.
+// Keep an independent copy until the hole closes. Pool only near-full
+// records so a large number of small writes cannot pin whole symbols.
+var reorderSymbols = sync.Pool{New: func() any { return new([symbolSize]byte) }}
+
+func copyAhead(data []byte) []byte {
+	if len(data) <= 1024 || len(data) > symbolSize {
+		return bytes.Clone(data)
+	}
+	buf := reorderSymbols.Get().(*[symbolSize]byte)
+	return buf[:copy(buf[:], data)]
+}
+
+func releaseAhead(data []byte) {
+	if cap(data) == symbolSize && len(data) > 1024 {
+		reorderSymbols.Put((*[symbolSize]byte)(data[:symbolSize]))
+	}
+}
+
 func (s *inStream) take(r record) error {
 	if r.kind == recordReset {
 		if s.err == nil {
@@ -91,7 +110,8 @@ func (s *inStream) take(r record) error {
 		s.end, s.ended = r.offset+uint64(len(r.data)), true
 	}
 	if r.offset != s.next {
-		s.ahead[r.offset] = bytes.Clone(r.data)
+		releaseAhead(s.ahead[r.offset])
+		s.ahead[r.offset] = copyAhead(r.data)
 	} else if len(r.data) > 0 {
 		s.ready.write(r.data)
 		s.next += uint64(len(r.data))
@@ -103,6 +123,7 @@ func (s *inStream) take(r record) error {
 			delete(s.ahead, s.next)
 			s.ready.write(d)
 			s.next += uint64(len(d))
+			releaseAhead(d)
 		}
 	}
 	if s.ready.first != nil || s.ended && s.next == s.end {
@@ -172,6 +193,7 @@ func (s *inStream) close() {
 	left := s.next - s.read
 	for _, d := range s.ahead {
 		left += uint64(len(d))
+		releaseAhead(d)
 	}
 	x.consume(left)
 	s.ready.reset()

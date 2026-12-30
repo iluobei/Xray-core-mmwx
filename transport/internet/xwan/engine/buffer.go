@@ -76,6 +76,10 @@ func allocateDatagram(n int) []byte {
 // The sender owns a symbol until its entire block has been confirmed.
 var sendSymbols = sync.Pool{New: func() any { return new([symbolSize]byte) }}
 
+// A block is private to tx until its final retirement. Reset timestamps,
+// acknowledgements and repair state as well as all symbol references.
+var sendBlocks = sync.Pool{New: func() any { return new(txBlock) }}
+
 func (b *txBlock) release() {
 	if b == nil {
 		return
@@ -85,6 +89,7 @@ func (b *txBlock) release() {
 		if cap(s.data) == symbolSize {
 			sendSymbols.Put((*[symbolSize]byte)(s.data[:symbolSize]))
 		}
-		s.data = nil
 	}
+	*b = txBlock{}
+	sendBlocks.Put(b)
 }

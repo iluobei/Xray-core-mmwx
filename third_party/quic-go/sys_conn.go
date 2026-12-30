@@ -96,7 +96,17 @@ func (c *basicConn) ReadPacket() (receivedPacket, error) {
 	// The packet size should not exceed protocol.MaxPacketBufferSize bytes
 	// If it does, we only read a truncated packet, which will then end up undecryptable
 	buffer.Data = buffer.Data[:protocol.MaxPacketBufferSize]
-	n, addr, err := c.ReadFrom(buffer.Data)
+	var n int
+	var addr net.Addr
+	var err error
+	// Opt-in only: the address can remain live across reads and is immutable.
+	if r, ok := c.PacketConn.(interface {
+		ReadFromQUIC([]byte) (int, net.Addr, error)
+	}); ok {
+		n, addr, err = r.ReadFromQUIC(buffer.Data)
+	} else {
+		n, addr, err = c.ReadFrom(buffer.Data)
+	}
 	if err != nil {
 		buffer.Release()
 		return receivedPacket{}, err

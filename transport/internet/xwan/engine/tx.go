@@ -251,7 +251,7 @@ func (t *tx) stepNew(most int) error {
 		id := t.next
 		b := t.blocks[id/blockSize]
 		if b == nil {
-			b = new(txBlock)
+			b = sendBlocks.Get().(*txBlock)
 			t.blocks[id/blockSize] = b
 		}
 		b.sym[id%blockSize].data = data
