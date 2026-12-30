@@ -232,8 +232,10 @@ func (t *tx) stepNew(most int) error {
 		if sent > 0 && t.paceWait() > 0 {
 			return nil
 		}
-		data := t.box.fill(make([]byte, 0, symbolSize))
+		buf := sendSymbols.Get().(*[symbolSize]byte)
+		data := t.box.fill(buf[:0])
 		if len(data) == 0 {
+			sendSymbols.Put(buf)
 			return nil
 		}
 		now := time.Now()
@@ -338,6 +340,7 @@ func (t *tx) take(msg []byte) error {
 	now := time.Now()
 	t.heard = now
 	for g := t.base / blockSize; g < r.base/blockSize; g++ {
+		t.blocks[g].release()
 		delete(t.blocks, g)
 	}
 	t.base = r.base
@@ -493,6 +496,11 @@ func (t *tx) silence(now time.Time) time.Duration {
 
 func (t *tx) run(ctx context.Context, reports <-chan []byte) error {
 	t.blocks, t.state.loss, t.idleSince = make(map[int]*txBlock), -1, time.Now()
+	defer func() {
+		for _, b := range t.blocks {
+			b.release()
+		}
+	}()
 	if t.known.rate > 0 {
 		t.state.loss, t.state.run, t.rate.known = t.known.loss, t.known.run, t.known.rate
 	}

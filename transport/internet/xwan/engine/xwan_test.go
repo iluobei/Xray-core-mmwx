@@ -222,8 +222,11 @@ func TestClosingStopsTheServer(t *testing.T) {
 			}
 		}
 		time.Sleep(time.Second)
-		if c.box.came != c.box.read {
-			t.Errorf("%d bytes came, %d read", c.box.came, c.box.read)
+		c.box.mu.Lock()
+		came, read := c.box.came, c.box.read
+		c.box.mu.Unlock()
+		if came != read {
+			t.Errorf("%d bytes came, %d read", came, read)
 		}
 	})
 }
@@ -238,8 +241,11 @@ func TestSlowReader(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(5 * time.Second)
-		if c.box.came > 1<<20+1 {
-			t.Errorf("%d bytes came for a stream that may hold 1 MiB", c.box.came)
+		c.box.mu.Lock()
+		came := c.box.came
+		c.box.mu.Unlock()
+		if came > 1<<20+1 {
+			t.Errorf("%d bytes came for a stream that may hold 1 MiB", came)
 		}
 		begin := time.Now()
 		if err := fetch(c, 10_000_000); err != nil {

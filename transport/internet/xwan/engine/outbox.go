@@ -34,7 +34,7 @@ func newOutbox(limit, first uint64) *outbox {
 type outStream struct {
 	box     *outbox
 	id      uint64
-	chunks  [][]byte
+	chunks  byteQueue
 	size    int
 	off     uint64
 	limit   uint64
@@ -85,7 +85,8 @@ func (s *outStream) finish(err error) {
 	if s.err != nil {
 		return
 	}
-	s.err, s.chunks, s.size = err, nil, 0
+	s.chunks.reset()
+	s.err, s.size = err, 0
 	delete(s.box.streams, s.id)
 	signal(s.room)
 	go s.done()
@@ -123,11 +124,7 @@ func (s *outStream) Write(p []byte) (n int, err error) {
 
 func (s *outStream) add(p []byte) {
 	s.size += len(p)
-	if k := len(s.chunks) - 1; k >= 0 && cap(s.chunks[k])-len(s.chunks[k]) >= len(p) {
-		s.chunks[k] = append(s.chunks[k], p...)
-		return
-	}
-	s.chunks = append(s.chunks, append(make([]byte, 0, max(len(p), 2048)), p...))
+	s.chunks.write(p)
 }
 
 // end lets the stream end after what has been written.
@@ -147,7 +144,8 @@ func (s *outStream) abort(code uint64) {
 	s.box.mu.Lock()
 	defer s.box.mu.Unlock()
 	if s.err == nil && !s.ended {
-		s.ended, s.aborted, s.code, s.chunks, s.size = true, true, code, nil, 0
+		s.chunks.reset()
+		s.ended, s.aborted, s.code, s.size = true, true, code, 0
 		signal(s.room)
 		s.push()
 	}
@@ -181,14 +179,8 @@ func (s *outStream) put(b []byte) []byte {
 	s.off += n
 	s.box.sent += n
 	s.size -= int(n)
-	for n > 0 {
-		c := s.chunks[0]
-		k := min(n, uint64(len(c)))
-		b, n = append(b, c[:k]...), n-k
-		if s.chunks[0] = c[k:]; k == uint64(len(c)) {
-			s.chunks = s.chunks[1:]
-		}
-	}
+	b = append(b, make([]byte, int(n))...)
+	s.chunks.read(b[len(b)-int(n):])
 	if s.size <= sendBuffer-sendStep {
 		signal(s.room)
 	}
@@ -210,7 +202,13 @@ func (o *outbox) fill(b []byte) []byte {
 	defer o.mu.Unlock()
 	for n := len(o.ready); n > 0 && symbolSize-len(b) > maxRecordHead; n-- {
 		s := o.ready[0]
-		o.ready = o.ready[1:]
+		if len(o.ready) == 1 {
+			o.ready[0] = nil
+			o.ready = o.ready[:0]
+		} else {
+			o.ready[0] = nil
+			o.ready = o.ready[1:]
+		}
 		if s.may() {
 			b = s.put(b)
 		}

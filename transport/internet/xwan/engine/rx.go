@@ -13,6 +13,7 @@ type rx struct {
 	path    Path
 	deliver func([]byte) error // takes a symbol; must not change or block on it
 
+	recycle    bool // only for owned QUIC buffers delivered to the copying inbox
 	dec        *slidingDecoder
 	got        [maxWindow / blockSize]uint64 // which symbols have arrived, by block
 	base, high int
@@ -83,6 +84,17 @@ func (r *rx) take(b []byte, now time.Time) error {
 	if len(b) < engineHeader {
 		return errFrame
 	}
+	// Checks, duplicates and rejected packets are not kept by the decoder.
+	// UDP data goes directly to udpMux and never enters this path.
+	var owned *[maxDatagram]byte
+	if r.recycle && len(b) == maxDatagram {
+		owned = (*[maxDatagram]byte)(b)
+		defer func() {
+			if owned != nil {
+				receivePackets.Put(owned)
+			}
+		}()
+	}
 	switch b[0] & kindMask {
 	case kindOriginal:
 		serial := r.wide(be.Uint32(b) & serialMask)
@@ -96,6 +108,10 @@ func (r *rx) take(b []byte, now time.Time) error {
 		}
 		if !r.has(id) {
 			r.dec.original(id, padded(b[engineHeader:]), r.symbol)
+			if owned != nil {
+				r.dec.history[id%len(r.dec.history)].packet = owned
+				owned = nil
+			}
 		}
 	case kindCheck:
 		low, end, span, sparse := checkHeader(b, r.base)

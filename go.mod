@@ -72,3 +72,6 @@ replace github.com/sagernet/sing => ./third_party/sing
 // reality 与官方 v26.10.21 同版(20261014),打了一处补丁(接受不带 X25519MLKEM768 的 Client Hello),见 third_party/reality/MMWX_PATCH.md。
 // 同 sing:agent 的 go.mod 里要有同样一行(路径换成 ../xray-core-vision-limiter/third_party/reality)。
 replace github.com/xtls/reality => ./third_party/reality
+
+// Keep the pinned QUIC implementation with the DATAGRAM buffer changes.
+replace github.com/apernet/quic-go => ./third_party/quic-go

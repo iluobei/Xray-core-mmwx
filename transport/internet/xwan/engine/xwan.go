@@ -582,9 +582,20 @@ func (c *Client) sendCredits() {
 
 func (c *Client) receive() {
 	ctx := c.conn.Context()
+	// Go ignores nested modules' replace directives. Keep downstream builds
+	// compatible with the unmodified QUIC library as well.
+	q, recycle := any(c.conn).(interface{ SetDatagramAllocator(func(int) []byte) })
+	if recycle {
+		q.SetDatagramAllocator(allocateDatagram)
+	}
 	input := make(chan arrival, 4096)
 	go func() {
-		err := newRx(quicPath{c.conn}, c.box.symbol).run(ctx, input)
+		r := newRx(quicPath{c.conn}, c.box.symbol)
+		r.recycle = recycle
+		err := r.run(ctx, input)
+		if recycle {
+			r.dec.clearBefore(r.high)
+		}
 		c.conn.CloseWithError(closeProtocol, "")
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
@@ -704,7 +715,8 @@ func (c *ClientConn) Answer() error {
 	n, _ := io.ReadFull(s, b[:])
 	err := fmt.Errorf("xwan: the server could not connect: %q", b[:n])
 	s.box.mu.Lock()
-	s.ready, s.ended, s.err = nil, false, err
+	s.ready.reset()
+	s.ended, s.err = false, err
 	s.box.mu.Unlock()
 	return err
 }

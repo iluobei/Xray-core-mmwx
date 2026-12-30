@@ -29,7 +29,7 @@ func newInbox(window, first uint64) *inbox {
 type inStream struct {
 	box       *inbox
 	id        uint64
-	ready     [][]byte          // in order, not read yet
+	ready     byteQueue         // in order, not read yet
 	ahead     map[uint64][]byte // by offset: what lies before has not come yet
 	next      uint64            // the offset at which ready ends
 	read      uint64
@@ -52,7 +52,7 @@ func (x *inbox) open(id uint64) *inStream {
 	return s
 }
 
-// symbol takes what one symbol holds. It keeps parts of b.
+// symbol copies stream bytes before the decoder can retire the symbol.
 func (x *inbox) symbol(b []byte) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -90,19 +90,22 @@ func (s *inStream) take(r record) error {
 	if r.kind == recordEnd {
 		s.end, s.ended = r.offset+uint64(len(r.data)), true
 	}
-	if len(r.data) > 0 && len(r.data) < symbolSize/4 {
-		r.data = bytes.Clone(r.data) // rather than keep the whole symbol for it
-	}
 	if r.offset != s.next {
-		s.ahead[r.offset] = r.data
-	} else if d := r.data; len(d) > 0 {
-		for ; d != nil; d = s.ahead[s.next] {
+		s.ahead[r.offset] = bytes.Clone(r.data)
+	} else if len(r.data) > 0 {
+		s.ready.write(r.data)
+		s.next += uint64(len(r.data))
+		for len(s.ahead) > 0 {
+			d, ok := s.ahead[s.next]
+			if !ok {
+				break
+			}
 			delete(s.ahead, s.next)
-			s.ready = append(s.ready, d)
+			s.ready.write(d)
 			s.next += uint64(len(d))
 		}
 	}
-	if len(s.ready) > 0 || s.ended && s.next == s.end {
+	if s.ready.first != nil || s.ended && s.next == s.end {
 		signal(s.more)
 	}
 	return nil
@@ -130,13 +133,7 @@ func (s *inStream) Read(p []byte) (n int, err error) {
 	}
 	for {
 		s.box.mu.Lock()
-		for len(s.ready) > 0 && n < len(p) {
-			k := copy(p[n:], s.ready[0])
-			n += k
-			if s.ready[0] = s.ready[0][k:]; len(s.ready[0]) == 0 {
-				s.ready = s.ready[1:]
-			}
-		}
+		n = s.ready.read(p)
 		if n > 0 {
 			s.read += uint64(n)
 			s.box.consume(uint64(n))
@@ -147,7 +144,7 @@ func (s *inStream) Read(p []byte) (n int, err error) {
 		} else if err = s.err; err == nil && s.ended && s.next == s.end {
 			err = io.EOF
 		}
-		if len(s.ready) > 0 || err != nil {
+		if s.ready.first != nil || err != nil {
 			signal(s.more) // for a second reader
 		}
 		s.box.mu.Unlock()
@@ -177,7 +174,8 @@ func (s *inStream) close() {
 		left += uint64(len(d))
 	}
 	x.consume(left)
-	s.ready, s.ahead, s.err = nil, nil, os.ErrClosed
+	s.ready.reset()
+	s.ahead, s.err = nil, os.ErrClosed
 	signal(s.more)
 }
 
