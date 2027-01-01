@@ -179,7 +179,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 			h1UploadConn = c.takeUpload()
 			newConnection := h1UploadConn == nil
 			if newConnection {
-				newConn, err := c.dialUploadConn(context.WithoutCancel(ctx))
+				newConn, err := dialH1(context.WithoutCancel(ctx))
 				if err != nil {
 					return err
 				}
