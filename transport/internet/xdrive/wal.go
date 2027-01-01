@@ -590,7 +590,14 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 }
 
 func (r *walReader) queueDiscard(name string) {
-	// A nil channel leaves downlink segments for the server's idle-session collector.
+	// Local Rust peers use removal of the consumed segment as flow control
+	// in both directions. Do not defer this to idle cleanup or drop the ack
+	// when the asynchronous discard queue is full.
+	if local, ok := r.storage.(*localStorage); ok && strings.HasSuffix(name, segSuffix) {
+		local.ackSegment(name)
+		return
+	}
+	// Other backends leave downlink segments for the server's idle-session collector.
 	select {
 	case r.discards <- name:
 	default:

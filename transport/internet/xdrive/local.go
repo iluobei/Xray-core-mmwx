@@ -86,6 +86,12 @@ func (s *localStorage) Get(ctx context.Context, name string) ([]byte, error) {
 	return data, nil
 }
 
+func (s *localStorage) ackSegment(name string) {
+	if file, err := s.resolve(name); err == nil {
+		_ = os.Remove(file)
+	}
+}
+
 func (s *localStorage) Delete(ctx context.Context, name string) error {
 	full, err := s.resolve(name)
 	if err != nil {
