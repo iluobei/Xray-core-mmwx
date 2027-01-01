@@ -1,6 +1,8 @@
 package conf
 
 import (
+	"strings"
+
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
@@ -39,4 +41,31 @@ func (c *MieruServerConfig) Build() (proto.Message, error) {
 		})
 	}
 	return cfg, nil
+}
+
+type MieruClientConfig struct {
+	Address   *Address `json:"address"`
+	Port      uint16   `json:"port"`
+	Username  string   `json:"username"`
+	Password  string   `json:"password"`
+	Transport string   `json:"transport"`
+	Level     uint32   `json:"level"`
+	Email     string   `json:"email"`
+}
+
+func (c *MieruClientConfig) Build() (proto.Message, error) {
+	if c.Address == nil || c.Port == 0 || c.Username == "" || c.Password == "" {
+		return nil, errors.New("MIERU: address, port, username and password are required")
+	}
+	transport := strings.ToLower(strings.TrimSpace(c.Transport))
+	if transport == "" {
+		transport = "tcp"
+	}
+	if transport != "tcp" && transport != "udp" {
+		return nil, errors.New("MIERU: transport must be tcp or udp")
+	}
+	return &mieru.ClientConfig{Transport: transport, Server: &protocol.ServerEndpoint{
+		Address: c.Address.Build(), Port: uint32(c.Port),
+		User: &protocol.User{Level: c.Level, Email: c.Email, Account: serial.ToTypedMessage(&mieru.Account{Username: c.Username, Password: c.Password})},
+	}}, nil
 }

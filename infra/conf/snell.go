@@ -68,6 +68,9 @@ func (c *SnellServerConfig) Build() (proto.Message, error) {
 	}
 	c.fillInboundFields()
 	for _, u := range c.Users {
+		if len(u.ClientID) > 255 {
+			return nil, errors.New("SNELL: clientId exceeds 255 bytes")
+		}
 		if u.PSK == "" {
 			return nil, errors.New("SNELL: user psk is required")
 		}
@@ -145,6 +148,9 @@ type SnellClientConfig struct {
 func (c *SnellClientConfig) Build() (proto.Message, error) {
 	if c.Address == nil {
 		return nil, errors.New("SNELL: server address is required")
+	}
+	if len(c.ClientID) > 255 {
+		return nil, errors.New("SNELL: clientId exceeds 255 bytes")
 	}
 	if c.PSK == "" {
 		return nil, errors.New("SNELL: psk is required")

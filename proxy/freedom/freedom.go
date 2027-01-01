@@ -494,6 +494,13 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 			return errors.New("failed to process request").Base(err)
 		}
 
+		// A clean Miu uplink EOF is a half-close. Forward it only
+		// to directly dialed TCP sockets, leaving the response open.
+		if inbound != nil && inbound.Name == "miu" && destination.Network == net.Network_TCP && !h.usesDialerProxy && ctx.Err() == nil {
+			if tcp, ok := stat.TryUnwrapStatsConn(conn).(*net.TCPConn); ok {
+				_ = tcp.CloseWrite()
+			}
+		}
 		return nil
 	}
 

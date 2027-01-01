@@ -107,6 +107,7 @@ type unackedSeg struct {
 // 接收:按 seq 重排后经 delivered 通道有序交付 *segment。
 // 发送:sendSegment 分配 seq、缓存待确认、按对端 window 限流,retransmitLoop 负责重传。
 type arqSession struct {
+	ackType   uint8
 	id        uint32
 	username  string
 	aead      cipher.AEAD
@@ -171,7 +172,11 @@ type arqSession struct {
 }
 
 func newARQSession(id uint32, username string, aead cipher.AEAD, writePkt func([]byte) error) *arqSession {
-	s := &arqSession{
+	return newDirectionalARQ(id, username, aead, writePkt, protoAckServerToClient)
+}
+
+func newDirectionalARQ(id uint32, username string, aead cipher.AEAD, writePkt func([]byte) error, ackType uint8) *arqSession {
+	s := &arqSession{ackType: ackType,
 		id:        id,
 		username:  username,
 		aead:      aead,
@@ -673,7 +678,7 @@ func (s *arqSession) sendAck() {
 	unackSeq, window := s.rcvNext, s.rcvWindowLocked()
 	s.rcvMu.Unlock()
 	meta := dataMeta{
-		protocolType: protoAckServerToClient,
+		protocolType: s.ackType,
 		sessionID:    s.id,
 		seq:          0,
 		unackSeq:     unackSeq,

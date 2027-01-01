@@ -83,6 +83,7 @@ var ProxyInbounds = map[string]ProxyInboundCreator{
 var ProxyOutbounds = map[string]ProxyOutboundCreator{
 	serial.GetMessageType((*xwan.ClientConfig)(nil)):             outboundCreator(xwan.NewClient),
 	serial.GetMessageType((*ssh.ClientConfig)(nil)):              outboundCreator(ssh.NewClient),
+	serial.GetMessageType((*mieru.ClientConfig)(nil)):            outboundCreator(mieru.NewClient),
 	serial.GetMessageType((*snell.ClientConfig)(nil)):            outboundCreator(snell.NewClient),
 	serial.GetMessageType((*anytls.ClientConfig)(nil)):           outboundCreator(anytls.NewClient),
 	serial.GetMessageType((*dns.Config)(nil)):                    outboundCreator(dns.New),

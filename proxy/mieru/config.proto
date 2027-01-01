@@ -7,6 +7,7 @@ option java_package = "com.xray.proxy.mieru";
 option java_multiple_files = true;
 
 import "common/protocol/user.proto";
+import "common/protocol/server_spec.proto";
 
 // Account 是 mieru 的用户凭据。mieru 用 username+password 派生 AEAD key
 // (SHA256/PBKDF2/timeSalt),多用户时服务端用 nonce 末 4 字节的 userTag 快速定位用户后试解。
@@ -17,6 +18,11 @@ message Account {
 
 message ServerConfig {
   repeated xray.common.protocol.User users = 1;
-  // 传输层:目前仅 "tcp"(UDP underlay 为后续阶段)。
+  // 传输层:"tcp" 或 "udp"。
+  string transport = 2;
+}
+
+message ClientConfig {
+  xray.common.protocol.ServerEndpoint server = 1;
   string transport = 2;
 }

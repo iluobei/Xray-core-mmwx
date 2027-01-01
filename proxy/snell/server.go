@@ -334,7 +334,12 @@ const drainLimit = 0x80000
 // 零长度 record 结束之后,客户端可以在同一条连接上接着发下一个请求 —— 加密状态沿用(不重新握手、
 // 不重发 salt),服务端对每个请求各回一次应答。
 func (s *Server) serve(ctx context.Context, conn stat.Connection, user *protocol.MemoryUser, req request, reader snellReader, writer snellWriter, dispatcher routing.Dispatcher, sessPolicy policy.Session) error {
+	requiredID := user.Account.(*MemoryAccount).ClientID
 	for {
+		// A reused connection may carry more than one CONNECT request.
+		if len(requiredID) > 0 && !bytes.Equal(req.clientID, requiredID) {
+			return errors.New("snell: unexpected client ID")
+		}
 		switch req.command {
 		case commandConnect, commandConnectV2:
 			reusable, err := s.serveTCP(ctx, conn, req, reader, writer, dispatcher, sessPolicy)
