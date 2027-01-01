@@ -22,7 +22,7 @@ func TestPingClientFallsBackWhenPrimaryFails(t *testing.T) {
 	l.Close() // 端口关掉:连不上
 
 	c := &pingClient{destination: dead, fallbacks: []string{good.URL}, httpClient: &http.Client{Timeout: 2 * time.Second}}
-	if _, err := c.MeasureDelay(http.MethodHead); err != nil {
+	if _, err := c.MeasureDelay(t.Context(), http.MethodHead); err != nil {
 		t.Fatalf("主地址不通时应改试备用地址: %v", err)
 	}
 	if hits.Load() != 1 {
@@ -31,12 +31,12 @@ func TestPingClientFallsBackWhenPrimaryFails(t *testing.T) {
 
 	// 主地址通时不碰备用地址
 	c = &pingClient{destination: good.URL, fallbacks: []string{dead}, httpClient: &http.Client{Timeout: 2 * time.Second}}
-	if _, err := c.MeasureDelay(http.MethodHead); err != nil {
+	if _, err := c.MeasureDelay(t.Context(), http.MethodHead); err != nil {
 		t.Fatal(err)
 	}
 	// 都不通才算失败
 	c = &pingClient{destination: dead, fallbacks: []string{dead}, httpClient: &http.Client{Timeout: 2 * time.Second}}
-	if _, err := c.MeasureDelay(http.MethodHead); err == nil {
+	if _, err := c.MeasureDelay(t.Context(), http.MethodHead); err == nil {
 		t.Fatal("都不通时应返回错误")
 	}
 }

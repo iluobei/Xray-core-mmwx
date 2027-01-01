@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // fullConeDispatcher 模拟直连出站的全锥行为:整个会话只建一条链路,写进来的数据报原样回显,
@@ -23,11 +23,11 @@ type fullConeDispatcher struct{ dispatched chan xnet.Destination }
 func (fullConeDispatcher) Type() interface{} { return nil }
 func (fullConeDispatcher) Start() error      { return nil }
 func (fullConeDispatcher) Close() error      { return nil }
-func (fullConeDispatcher) DispatchLink(context.Context, xnet.Destination, *transport.Link) error {
+func (fullConeDispatcher) DispatchLink(context.Context, xnet.Destination, *buf.Link) error {
 	return nil
 }
 
-func (d fullConeDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d fullConeDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	d.dispatched <- dest
 	upR, upW := pipe.New(pipe.WithoutSizeLimit())
 	downR, downW := pipe.New(pipe.WithoutSizeLimit())
@@ -49,7 +49,7 @@ func (d fullConeDispatcher) Dispatch(ctx context.Context, dest xnet.Destination)
 			}
 		}
 	}()
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
 
 // 同一条 Snell UDP 会话发往多个目标:每个数据报都要到它自己的目标,回包来源也要是那个目标。
@@ -57,7 +57,7 @@ func (d fullConeDispatcher) Dispatch(ctx context.Context, dest xnet.Destination)
 func TestSnellUDPSessionReachesEveryTarget(t *testing.T) {
 	disp := fullConeDispatcher{dispatched: make(chan xnet.Destination, 8)}
 	srv := &Server{
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		users:         []*protocol.MemoryUser{snellUser("u@x", "psk-udp", 4)},
 		version:       4,
 	}

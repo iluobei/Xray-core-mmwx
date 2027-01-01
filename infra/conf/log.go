@@ -27,7 +27,7 @@ var defaultAccessExcludeInboundTags = []string{"api"}
 type LogConfig struct {
 	AccessLog   string `json:"access"`
 	ErrorLog    string `json:"error"`
-	LogLevel    string `json:"loglevel"`
+	LogLevel    string `json:"logLevel"`
 	DNSLog      bool   `json:"dnsLog"`
 	MaskAddress string `json:"maskAddress"`
 	// AccessExcludeInboundTags 不记访问日志的入站 tag。

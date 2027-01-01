@@ -6,8 +6,8 @@ import (
 	"errors"
 	"io"
 
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/features/policy"
 	"testing"
 	"time"
 )
@@ -45,7 +45,7 @@ func TestSplitUDPFrames(t *testing.T) {
 // 端到端:真实走 Process,会话里发两个去不同目标的 UDP 包,回程逐个原样回来、带各自的源地址。
 // echoDispatcher 把发出去的包原样当回包,所以回包的地址就是 payload.UDP(目标)。
 func TestMieruUDPAssociateOverTCP(t *testing.T) {
-	srv := &Server{policyManager: policy.DefaultManager{}, users: []*protocol.MemoryUser{mieruUser(t, "alice@x", "alice", "secret123")}}
+	srv := &Server{policyManager: new(policy.Instance), users: []*protocol.MemoryUser{mieruUser(t, "alice@x", "alice", "secret123")}}
 	addr, stop := startMieruServer(t, srv)
 	defer stop()
 
@@ -85,7 +85,7 @@ func TestMieruUDPAssociateOverTCP(t *testing.T) {
 
 // BIND 等不支持的命令:回 REP=7 并关会话,而不是让客户端挂到超时。
 func TestMieruRejectsUnsupportedCommand(t *testing.T) {
-	srv := &Server{policyManager: policy.DefaultManager{}, users: []*protocol.MemoryUser{mieruUser(t, "alice@x", "alice", "secret123")}}
+	srv := &Server{policyManager: new(policy.Instance), users: []*protocol.MemoryUser{mieruUser(t, "alice@x", "alice", "secret123")}}
 	addr, stop := startMieruServer(t, srv)
 	defer stop()
 

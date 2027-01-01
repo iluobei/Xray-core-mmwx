@@ -43,6 +43,7 @@ func (c *PacketConn) LocalAddr() net.Addr       { return c.local }
 func (c *PacketConn) RemoteAddr() net.Addr      { return c.remote }
 
 type listener struct {
+	ctx context.Context
 	*quic.Listener
 	validator *account.Validator
 	masq      http.Handler
@@ -82,10 +83,10 @@ func (l *listener) serve(conn *quic.Conn) {
 			return user, true
 		},
 		HandleTCP: func(c *engine.ServerConn, user any) {
-			l.handler(&ServerConn{ServerConn: c, User: user.(*protocol.MemoryUser), remote: remote})
+			l.handler(l.ctx, &ServerConn{ServerConn: c, User: user.(*protocol.MemoryUser), remote: remote})
 		},
 		HandleUDP: func(c *engine.PacketConn, user any) {
-			l.handler(&PacketConn{PacketConn: c, User: user.(*protocol.MemoryUser), local: conn.LocalAddr(), remote: remote})
+			l.handler(l.ctx, &PacketConn{PacketConn: c, User: user.(*protocol.MemoryUser), local: conn.LocalAddr(), remote: remote})
 		},
 		Masquerade: l.masq,
 		Rate:       int64(l.params.BrutalUp) * 8,
@@ -136,12 +137,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	}
 
 	addr := &net.UDPAddr{IP: address.IP(), Port: int(port)}
-	var socket net.PacketConn
-	if streamSettings.FinalMask != nil {
-		socket, err = streamSettings.FinalMask.ListenPacket(context.Background(), addr)
-	} else {
-		socket, err = internet.ListenSystemPacket(context.Background(), addr, streamSettings.SocketSettings)
-	}
+	socket, err := streamSettings.FinalMask.ListenUDP(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -160,12 +156,8 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 		transport.Conn.Close()
 		return nil, err
 	}
-	l := &listener{Listener: ln, validator: validator, masq: masq, params: params, udpIdle: time.Duration(config.UdpIdleTimeout) * time.Second,
+	l := &listener{ctx: ctx, Listener: ln, validator: validator, masq: masq, params: params, udpIdle: time.Duration(config.UdpIdleTimeout) * time.Second,
 		handler: handler, transport: transport, socket: transport.Conn}
 	go l.accept()
 	return l, nil
-}
-
-func init() {
-	common.Must(internet.RegisterTransportListener(protocolName, Listen))
 }

@@ -11,7 +11,6 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/transport"
 )
 
 // 客户端可以把「目标地址 + 首包」合在新流的第一个 PSH 帧里(Surge 的 UDP 就这么发:
@@ -19,7 +18,7 @@ import (
 // 整条会话错帧、UDP 收不到回应。这里验证:首帧按帧长整帧读完,地址后的数据进这条流,下一帧不受影响。
 func TestFirstFrameMergedUoT(t *testing.T) {
 	capCh := make(chan captured, 4)
-	s := newTestServerSession(fakeDispatcher{link: &transport.Link{Reader: eofReader{}, Writer: &captureWriter{ch: capCh}}})
+	s := newTestServerSession(fakeDispatcher{link: &buf.Link{Reader: eofReader{}, Writer: &captureWriter{ch: capCh}}})
 	st := &stream{sid: 1}
 	s.streams[1] = st
 
@@ -54,7 +53,7 @@ func TestFirstFrameMergedUoT(t *testing.T) {
 // TCP 新流:地址后面紧跟的首包同样要进这条流,发给目标。
 func TestFirstFrameMergedTCP(t *testing.T) {
 	capCh := make(chan captured, 4)
-	s := newTestServerSession(fakeDispatcher{link: &transport.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: &captureWriter{ch: capCh}}})
+	s := newTestServerSession(fakeDispatcher{link: &buf.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: &captureWriter{ch: capCh}}})
 	st := &stream{sid: 3}
 	s.streams[3] = st
 

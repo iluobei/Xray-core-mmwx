@@ -3,8 +3,10 @@ package snell
 import (
 	"bytes"
 	"context"
+	proxymanout "github.com/xtls/xray-core/app/proxyman/outbound"
 	"net"
 
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -14,17 +16,16 @@ import (
 	"github.com/xtls/xray-core/common/shadowtls"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Client 是 Snell outbound。支持 v4/v5(CommandConnect/UDP + obfs)与 v6(三模式流量整形)。
 type Client struct {
+	parent        *proxymanout.Handler
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	obfs          obfsConfig
 	// shadowTLS 非空时拨通后先过 ShadowTLS v3 外壳(仅 v4/v5,与 obfs 互斥)。
 	shadowTLS *shadowtls.ClientConfig
@@ -53,8 +54,9 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 	vcore := core.MustFromContext(ctx)
 	c := &Client{
+		parent:        proxymanout.FromContext(ctx),
 		server:        server,
-		policyManager: vcore.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: vcore.Policy,
 		version:       account.Version,
 		clientID:      account.ClientID,
 	}
@@ -106,14 +108,18 @@ func (c *Client) newRW(conn net.Conn, account *MemoryAccount) (snellWriter, snel
 	return newRecordWriter(oconn, account.PSK), newRecordReader(oconn, account.PSK), nil
 }
 
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+func (*Client) Name() string { return "snell" }
+
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
+	return c.process(ctx, link, c.parent)
+}
+
+func (c *Client) process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("snell: target not specified")
 	}
 	ob.Name = "snell"
-	ob.CanSpliceCopy = 3
 	destination := ob.Target
 
 	var conn stat.Connection
@@ -198,7 +204,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 // handleUDP 处理 UDP-over-TCP outbound:握手 CommandUDP,之后每个数据报独占一个 record。
 // link.Reader 的每个 buffer 携带各自目标(b.UDP,全锥);响应 record = 地址|payload。
-func (c *Client) handleUDP(ctx context.Context, link *transport.Link, reader snellReader, writer snellWriter, target xnet.Destination, sessPolicy policy.Session) error {
+func (c *Client) handleUDP(ctx context.Context, link *buf.Link, reader snellReader, writer snellWriter, target xnet.Destination, sessPolicy policy.Session) error {
 	// 握手:CommandUDP(clientID,无地址),各数据报再各自携带目标地址。
 	var reqBuf bytes.Buffer
 	if err := (request{command: commandUDP, clientID: c.clientID}).writeTo(&reqBuf); err != nil {

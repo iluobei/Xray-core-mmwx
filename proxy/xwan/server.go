@@ -2,18 +2,18 @@
 package xwan
 
 import (
+ "github.com/xtls/xray-core/app/proxyman/inbound"
+"github.com/xtls/xray-core/app/proxyman/outbound"
 	"context"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/xwan"
@@ -39,7 +39,9 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 }
 
 func checkTransport(ctx context.Context) error {
-	if s, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); !ok || s.ProtocolName != protocolName {
+	var s *internet.MemoryStreamConfig
+if in:=inbound.FromContext(ctx); in!=nil {s=in.StreamSettings} else if out:=outbound.FromContext(ctx); out!=nil {s=out.StreamSettings}
+if s==nil || s.ProtocolName != protocolName {
 		return errors.New(`xwan: streamSettings.network must be "xwan"`)
 	}
 	return nil
@@ -69,7 +71,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 		if err := c.Answer(nil); err != nil {
 			return err
 		}
-		return dispatcher.DispatchLink(ctx, dest, &transport.Link{
+		return dispatcher.DispatchLink(ctx, dest, &buf.Link{
 			Reader: buf.NewReader(conn),
 			Writer: &streamWriter{Writer: buf.NewWriter(conn), conn: c.ServerConn},
 		})
@@ -83,7 +85,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 			return err
 		}
 		reader.first = first
-		return dispatcher.DispatchLink(ctx, *first.UDP, &transport.Link{
+		return dispatcher.DispatchLink(ctx, *first.UDP, &buf.Link{
 			Reader: reader,
 			Writer: &packetWriter{conn: c.PacketConn, stats: conn, addr: *first.UDP},
 		})
@@ -101,9 +103,3 @@ func (w *streamWriter) Close() error { return w.conn.CloseWrite() }
 
 // Interrupt 用在目标出错时:客户端得到的是错误,不是正常结束。
 func (w *streamWriter) Interrupt() { w.conn.Reset() }
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config any) (any, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
-}

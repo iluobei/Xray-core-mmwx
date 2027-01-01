@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -22,18 +24,15 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/shadowtls"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/internet/udp"
 )
 
 // Server 是 Snell inbound。v4/v5 与 v6 都按 per-user PSK 逐一试解首个 record 定位用户
 // (v6 default 从 saltBlock 提取 salt、unshaped 读明文 salt),从而支持 per-user 流量统计 / 限速 /
 // 限连接数;unsafe-raw 无任何密钥无法区分用户,回落首个用户。
 type Server struct {
-	policyManager policy.Manager
+	policyManager interface{ ForLevel(uint32) policy.Session }
 
 	// userMu 只保护 users。users 是 copy-on-write 的:写侧(user.go 的 AddUser/RemoveUser)
 	// 永远新建一份 slice 再整体替换,绝不原地 append/删除;读侧因此只需在 RLock 里复制一次
@@ -53,7 +52,7 @@ type Server struct {
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	v := core.MustFromContext(ctx)
 	s := &Server{
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: v.Policy,
 	}
 	for _, u := range config.Users {
 		mu, err := u.ToMemoryUser()
@@ -384,7 +383,7 @@ func (s *Server) hasUser(user *protocol.MemoryUser) bool {
 // 嗅探到的协议与域名、RouteTarget……),worker 只在连接建立时各给了一份;复用连接上先后要跑多条流,
 // 共用同一份的话,上一个请求嗅探出的结果会漏给下一个请求的路由。
 func streamContext(ctx context.Context, dest xnet.Destination) context.Context {
-	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
+	ctx = session.ContextWithOutbound(ctx, &session.Outbound{})
 	if content := session.ContentFromContext(ctx); content != nil {
 		ctx = session.ContextWithContent(ctx, &session.Content{SniffingRequest: content.SniffingRequest})
 	}
@@ -638,7 +637,7 @@ func (s *udpSources) resolve(source xnet.Destination) (xnet.Destination, error) 
 }
 
 // handleUDP 处理 CommandUDP:每个 record = 一个数据报(client→server: 0x01|地址|payload)。
-// 用 udp.Dispatcher 把每个数据报按各自目标转发(全锥),响应回程编码为 地址|payload record。
+// 用 routing.UDPDispatcher 把每个数据报按各自目标转发(全锥),响应回程编码为 地址|payload record。
 func (s *Server) handleUDP(ctx context.Context, reader snellReader, writer snellWriter, dispatcher routing.Dispatcher, sessPolicy policy.Session) error {
 	// 回程首个 record 为 ReplyTunnel(0x00),表示 UDP 隧道建立。
 	if _, err := writer.Write([]byte{replyTunnel}); err != nil {
@@ -652,7 +651,7 @@ func (s *Server) handleUDP(ctx context.Context, reader snellReader, writer snell
 	defer timer.SetTimeout(0)
 
 	var sources udpSources
-	udpServer := udp.NewDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
+	udpServer := routing.NewUDPDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
 		payload := packet.Payload
 		if payload == nil {
 			return
@@ -673,7 +672,7 @@ func (s *Server) handleUDP(ctx context.Context, reader snellReader, writer snell
 		payload.Release()
 		timer.Update()
 	})
-	defer udpServer.RemoveRay()
+	defer udpServer.Close()
 
 	for {
 		select {
@@ -701,7 +700,7 @@ func (s *Server) handleUDP(ctx context.Context, reader snellReader, writer snell
 			b.Release()
 			return err
 		}
-		// 每个数据报标上它自己的目标。udp.Dispatcher 整个会话只按第一个目标建一条链路,
+		// 每个数据报标上它自己的目标。routing.UDPDispatcher 整个会话只按第一个目标建一条链路,
 		// 不标的话之后发往别处的数据报全会被送到第一个目标(游戏 / 语音 / P2P 这类一个会话
 		// 要和多个地址通信的应用就坏了);直连出站认 b.UDP,按包各发各的(trojan / shadowsocks
 		// / anytls 的服务端都是这么做的)。会话走哪个出站仍由第一个目标的路由决定。

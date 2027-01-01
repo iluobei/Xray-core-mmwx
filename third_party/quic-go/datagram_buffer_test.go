@@ -11,7 +11,7 @@ import (
 )
 
 func TestReceiveDatagramOwnership(t *testing.T) {
-	q := newDatagramQueue(func() {}, utils.DefaultLogger)
+	q := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
 	p := wire.NewFrameParser(true, false, false)
 	var calls int
 	c := &Conn{datagramQueue: q}
@@ -65,7 +65,7 @@ func TestPooledSendOwnership(t *testing.T) {
 }
 
 func TestCloseReleasesPendingDatagrams(t *testing.T) {
-	q := newDatagramQueue(func() {}, utils.DefaultLogger)
+	q := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
 	f := &wire.DatagramFrame{}
 	f.Data, f.Pooled = copyDatagram(make([]byte, 1159))
 	if err := q.Add(f); err != nil {
@@ -82,18 +82,20 @@ func TestDatagramReceiveBacklog(t *testing.T) {
 	if c.DatagramReceiveBacklog() != 0 {
 		t.Fatal("empty connection")
 	}
-	c.receivedPackets.PushBack(receivedPacket{})
+	receiver := new(pathReceiver)
+	c.receivedPackets.Init(receiver)
+	c.receivedPackets.Push(receivedPacket{}, receiver)
 	if c.DatagramReceiveBacklog() != 1 {
 		t.Fatal("packet not accounted")
 	}
-	q := newDatagramQueue(func() {}, utils.DefaultLogger)
+	q := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
 	c.datagramQueue = q
 	q.rcvQueue.PushBack([]byte{1})
 	q.rcvQueue.PushBack([]byte{2})
 	if c.DatagramReceiveBacklog() != 3 {
 		t.Fatal("pending datagrams not accounted")
 	}
-	_ = c.receivedPackets.PopFront()
+	c.receivedPackets.Pop()
 	for i := 1; i <= 2; i++ {
 		b, err := q.Receive(context.Background())
 		if err != nil || len(b) != 1 || b[0] != byte(i) || c.DatagramReceiveBacklog() != 2-i {
@@ -103,7 +105,7 @@ func TestDatagramReceiveBacklog(t *testing.T) {
 }
 
 func TestDatagramYieldRequiresReaderProgress(t *testing.T) {
-	q := newDatagramQueue(func() {}, utils.DefaultLogger)
+	q := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
 	c := &Conn{datagramQueue: q}
 	data := [1]byte{}
 	f := &wire.DatagramFrame{Data: data[:]}

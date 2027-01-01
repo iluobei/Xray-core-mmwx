@@ -9,14 +9,14 @@ import (
 )
 
 func historyDatagram() *packet {
-	return &packet{Frames: []Frame{{Frame: &wire.DatagramFrame{Recyclable: true}}}}
+	return &packet{EncryptionLevel: protocol.Encryption1RTT, Frames: []Frame{{Frame: &wire.DatagramFrame{Recyclable: true}}}}
 }
 
 // Alternate ACK and loss from inside Packets. Each batch advances the head
 // past real packets and holes. Skips, ACK-only, MTU probes and path probes
 // must survive both growth and reuse without becoming outstanding.
 func TestHistoryWindowMutations(t *testing.T) {
-	h := newSentPacketHistory(true)
+	h := newSentPacketHistory()
 	const width = 131
 	var next protocol.PacketNumber = 700
 	var expected, probe = map[protocol.PacketNumber]*packet{}, map[protocol.PacketNumber]*packet{}
@@ -95,21 +95,26 @@ func TestHistoryWindowMutations(t *testing.T) {
 				}
 			}
 		}
-		pn, p := h.FirstOutstanding()
-		if h.NumOutstanding() != outstanding || h.LowestPacketNumber() != first || h.Len() != int(next-first) || pn != firstLive || p != expected[pn] {
-			t.Fatalf("batch %d: first=%d live=%d len=%d outstanding=%d", batch, h.LowestPacketNumber(), pn, h.Len(), h.NumOutstanding())
+		pn, p := h.FirstOutstanding(protocol.PacketNumberSpaceAppData)
+		// A trailing skipped packet is recorded separately until the next send.
+		end := next
+		if (next-1)%23 == 1 {
+			end--
+		}
+		if h.NumOutstanding() != outstanding || h.FirstPacketNumber() != first || h.Len() != int(end-first) || pn != firstLive || p != expected[pn] {
+			t.Fatalf("batch %d: first=%d live=%d len=%d outstanding=%d", batch, h.FirstPacketNumber(), pn, h.Len(), h.NumOutstanding())
 		}
 	}
 	h.Packets()(func(pn protocol.PacketNumber, p *packet) bool {
 		h.DeclareLost(pn)
 		return true
 	})
-	if h.Len() != 0 || h.HasOutstandingPackets() || h.LowestPacketNumber() != protocol.InvalidPacketNumber {
+	if h.Len() != 0 || h.HasOutstandingPackets() || h.FirstPacketNumber() != protocol.InvalidPacketNumber {
 		t.Fatal("history failed to drain")
 	}
 	h.SkippedPacket(next)
 	h.SentPacket(next+1, historyDatagram())
-	if h.LowestPacketNumber() != next+1 || h.Len() != 1 || h.Difference(next+1, next-1) != 1 {
+	if h.FirstPacketNumber() != next+1 || h.Len() != 1 || h.Difference(next+1, next-1) != 1 {
 		t.Fatal("reuse after empty")
 	}
 }
@@ -122,7 +127,7 @@ func BenchmarkHistoryWindow(b *testing.B) {
 }
 
 func benchHistoryWindow(b *testing.B, width int, p *packet) {
-	h := newSentPacketHistory(true)
+	h := newSentPacketHistory()
 	for i := 0; i < width; i++ {
 		h.SentPacket(protocol.PacketNumber(i), p)
 	}
@@ -142,8 +147,8 @@ func benchHistoryWindow(b *testing.B, width int, p *packet) {
 func BenchmarkHistoryOpen(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		ps := newPacketNumberSpace(0, true)
-		if ps.history.Len() != 0 {
+		history := newSentPacketHistory()
+		if history.Len() != 0 {
 			b.Fatal("non-empty history")
 		}
 	}

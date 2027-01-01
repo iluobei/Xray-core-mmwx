@@ -3,14 +3,15 @@ package xwan
 
 import (
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
+"context"
 	engine "github.com/xtls/xray-core/transport/internet/xwan/engine"
 )
 
-func (c *Config) WrapPacketConnClient(conn net.PacketConn, dest *net.Destination, dialer *finalmask.Dialer) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnClient(_ context.Context,conn net.PacketConn, dest *net.Destination, dialer *internet.MaskDialer) (net.PacketConn, error) {
 	return engine.ObfsConn(conn, c.Mode, c.Password, true)
 }
 
-func (c *Config) WrapPacketConnServer(conn net.PacketConn, addr net.Addr, lc *finalmask.ListenConfig) (net.PacketConn, error) {
+func (c *Config) WrapPacketConnServer(_ context.Context,conn net.PacketConn) (net.PacketConn, error) {
 	return engine.ObfsConn(conn, c.Mode, c.Password, false)
 }

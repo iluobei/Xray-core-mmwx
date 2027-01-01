@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"github.com/sagernet/sing/common/uot"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -16,9 +18,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 )
 
 func (s *Server) serveTunnel(ctx context.Context, dispatcher routing.Dispatcher, user *protocol.MemoryUser, r *http.Request, t tunnel) error {
@@ -117,7 +116,7 @@ func reject(t tunnel, status int, header http.Header, reason error) error {
 	return reason
 }
 
-func dispatch(ctx context.Context, dispatcher routing.Dispatcher, dest net.Destination) (*transport.Link, error) {
+func dispatch(ctx context.Context, dispatcher routing.Dispatcher, dest net.Destination) (*buf.Link, error) {
 	inbound := session.InboundFromContext(ctx)
 	if inbound.Source.IsValid() {
 		ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
@@ -135,7 +134,7 @@ func dispatch(ctx context.Context, dispatcher routing.Dispatcher, dest net.Desti
 }
 
 // interruptOnDone 在 ctx 结束时中断 link 的两端,叫醒卡在上面的读写。返回的函数立即中断,只会执行一次。
-func interruptOnDone(ctx context.Context, link *transport.Link) func() {
+func interruptOnDone(ctx context.Context, link *buf.Link) func() {
 	interrupt := sync.OnceFunc(func() {
 		common.Interrupt(link.Reader)
 		common.Interrupt(link.Writer)

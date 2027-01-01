@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
 )
 
 // rejectingDispatcher:目标端口在 reject 里的一律拒绝,错误文本同 agent 限速器(带 email);其余交给 holDispatcher。
@@ -19,7 +19,7 @@ type rejectingDispatcher struct {
 	reject map[xnet.Port]bool
 }
 
-func (d *rejectingDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d *rejectingDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	if d.reject[dest.Port] {
 		return nil, errors.New("connection limit reached: alice@example")
 	}
@@ -36,7 +36,7 @@ func TestRejectedStreamOnlyClosesThatStream(t *testing.T) {
 	oneLink, _ := gateLink(one)
 	threeLink, _ := gateLink(three)
 	disp := &rejectingDispatcher{
-		holDispatcher: &holDispatcher{links: map[xnet.Port]*transport.Link{1001: oneLink, 1003: threeLink}},
+		holDispatcher: &holDispatcher{links: map[xnet.Port]*buf.Link{1001: oneLink, 1003: threeLink}},
 		reject:        map[xnet.Port]bool{9999: true},
 	}
 	s, p, exited := startHOLSessionWith(t, disp, "v=2\nclient=mihomo/test\npadding-md5=00")

@@ -9,12 +9,12 @@ import (
 	"encoding/binary"
 
 	"github.com/sagernet/sing/common/uot"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/singbridge"
-	"github.com/xtls/xray-core/features/routing"
 )
 
 func serveUoT(ctx context.Context, cancel context.CancelFunc, timer *signal.ActivityTimer, dispatcher routing.Dispatcher, version int, up buf.Reader, down buf.Writer) error {

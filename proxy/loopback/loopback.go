@@ -4,13 +4,11 @@ import (
 	"context"
 
 	proxyman "github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/core/runtime"
 )
 
 type Loopback struct {
@@ -19,18 +17,20 @@ type Loopback struct {
 	dispatcherInstance routing.Dispatcher
 }
 
-func (l *Loopback) Process(ctx context.Context, link *transport.Link, _ internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+func (l *Loopback) Name() string {
+	return "loopback"
+}
+
+func (l *Loopback) Process(ctx context.Context, link *buf.Link) error {
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified.")
 	}
-	ob.Name = "loopback"
 	destination := ob.Target
 
 	errors.LogInfo(ctx, "opening connection to ", destination)
 	content := new(session.Content)
-	content.SkipDNSResolve = true
+	content.SkipDNSResolve = session.SkipDNSResolveFromContext(ctx)
 	content.SniffingRequest = l.sniffingRequest
 
 	ctx = session.ContextWithContent(ctx, content)
@@ -63,12 +63,8 @@ func (l *Loopback) init(config *Config, dispatcherInstance routing.Dispatcher) e
 	return nil
 }
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		l := new(Loopback)
-		err := core.RequireFeatures(ctx, func(dispatcherInstance routing.Dispatcher) error {
-			return l.init(config.(*Config), dispatcherInstance)
-		})
-		return l, err
-	}))
+func New(ctx context.Context, config *Config) (*Loopback, error) {
+	instance := runtime.MustFromContext(ctx)
+	l := new(Loopback)
+	return l, l.init(config, instance.Dispatcher)
 }

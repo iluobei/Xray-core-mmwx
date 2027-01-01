@@ -10,7 +10,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/singbridge"
-	"github.com/xtls/xray-core/transport"
 )
 
 func (s *session) writePacketWithPadding(packetIndex uint32, frames buf.MultiBuffer) error {
@@ -111,7 +110,7 @@ func (s *session) writePacketWithPadding(packetIndex uint32, frames buf.MultiBuf
 	return nil
 }
 
-func (s *session) openStream(ctx context.Context, target net.Destination, link *transport.Link) (*stream, error) {
+func (s *session) openStream(ctx context.Context, target net.Destination, link *buf.Link) (*stream, error) {
 	if s.isClosed() {
 		return nil, errors.New("anytls: session closed")
 	}

@@ -4,25 +4,23 @@
 //
 //	| 0x00 | 长度(2,大端) | socks5 UDP 包(RSV(2) FRAG(1) ATYP 地址 端口 数据) | 0xff |
 //
-// 回程同样封装。这里把它做成一个 transport.Link:会话层(TCP 的 serverSession / UDP 的 ARQ 会话)
+// 回程同样封装。这里把它做成一个 buf.Link:会话层(TCP 的 serverSession / UDP 的 ARQ 会话)
 // 照旧把客户端字节写进 Link.Writer、从 Link.Reader 读回程字节,完全不用知道这是 UDP。
-// 中间由 xray 自己的 udp.Dispatcher 转发,和 socks 入站的 UDP 走同一条路,统计 / 限速照常按用户生效。
+// 中间由 xray 自己的 routing.UDPDispatcher 转发,和 socks 入站的 UDP 走同一条路,统计 / 限速照常按用户生效。
 package mieru
 
 import (
 	"context"
 	"encoding/binary"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy/socks"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/internet/udp"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 const (
@@ -38,28 +36,28 @@ const (
 var socks5ReplyCommandNotSupported = []byte{socks5Version, 0x07, 0x00, socks5ATYPIPv4, 0, 0, 0, 0, 0, 0}
 
 // newUDPAssociateLink 建一条 UDP ASSOCIATE 会话的 Link。ctx 必须已带认证用户的 Inbound(统计归属)。
-// Link 被 Interrupt / Close 后,内部 goroutine 自行退出并释放 udp.Dispatcher。
-func newUDPAssociateLink(ctx context.Context, dispatcher routing.Dispatcher) *transport.Link {
+// Link 被 Interrupt / Close 后,内部 goroutine 自行退出并释放 routing.UDPDispatcher。
+func newUDPAssociateLink(ctx context.Context, dispatcher routing.Dispatcher) *buf.Link {
 	upReader, upWriter := pipe.New(pipe.WithoutSizeLimit())
 	downReader, downWriter := pipe.New(pipe.WithSizeLimit(udpAssocDownlinkLimit), pipe.DiscardOverflow())
 	a := &udpAssociation{down: downWriter}
-	a.udp = udp.NewDispatcher(dispatcher, a.onResponse)
+	a.udp = routing.NewUDPDispatcher(dispatcher, a.onResponse)
 	go a.run(ctx, upReader)
-	return &transport.Link{Reader: downReader, Writer: upWriter}
+	return &buf.Link{Reader: downReader, Writer: upWriter}
 }
 
 type udpAssociation struct {
-	udp  *udp.Dispatcher
+	udp  *routing.UDPDispatcher
 	down *pipe.Writer
-	// first 是第一个包的目标:udp.Dispatcher 一个关联只开一条出站(full-cone),
+	// first 是第一个包的目标:routing.UDPDispatcher 一个关联只开一条出站(full-cone),
 	// 每个包的真实目标放在 payload.UDP 里,与 socks 入站的 cone 模式一致。
 	first *xnet.Destination
 }
 
-// run 从客户端字节流里切帧、解 socks5 UDP 头、经 udp.Dispatcher 发出去。
+// run 从客户端字节流里切帧、解 socks5 UDP 头、经 routing.UDPDispatcher 发出去。
 func (a *udpAssociation) run(ctx context.Context, up *pipe.Reader) {
 	defer func() {
-		a.udp.RemoveRay()
+		a.udp.Close()
 		_ = a.down.Close()
 	}()
 	var pending []byte
@@ -105,7 +103,7 @@ func (a *udpAssociation) send(ctx context.Context, frame []byte) {
 	if a.first == nil {
 		a.first = &dest
 	}
-	// 与 socks 入站一致:访问日志按包的真实目标记(udp.Dispatcher 只在建出站时用 ctx)
+	// 与 socks 入站一致:访问日志按包的真实目标记(routing.UDPDispatcher 只在建出站时用 ctx)
 	a.udp.Dispatch(accessLogCtx(ctx, dest), *a.first, payload)
 }
 

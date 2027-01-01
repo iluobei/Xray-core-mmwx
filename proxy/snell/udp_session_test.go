@@ -15,42 +15,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xtls/xray-core/app/dispatcher"
-	"github.com/xtls/xray-core/app/proxyman"
-	_ "github.com/xtls/xray-core/app/proxyman/inbound"
-	_ "github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/proxy/freedom"
-	"google.golang.org/protobuf/proto"
 )
 
-// freedomDispatcher 起一个只有「分发器 + freedom 出站」的实例,返回它的分发器。
-func freedomDispatcher(t *testing.T) routing.Dispatcher {
-	t.Helper()
-	cfgBytes, err := proto.Marshal(&core.Config{
-		App: []*serial.TypedMessage{
-			serial.ToTypedMessage(&dispatcher.Config{}),
-			serial.ToTypedMessage(&proxyman.InboundConfig{}),
-			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-		},
-		Outbound: []*core.OutboundHandlerConfig{
-			{ProxySettings: serial.ToTypedMessage(&freedom.Config{})},
-		},
-	})
-	if err != nil {
-		t.Fatalf("marshal config: %v", err)
-	}
-	instance, err := core.StartInstance("protobuf", cfgBytes)
-	if err != nil {
-		t.Fatalf("start instance: %v", err)
-	}
-	t.Cleanup(func() { _ = instance.Close() })
-	return instance.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
-}
+// Construct the real core from the external test package to avoid a core -> snell cycle.
+var TestFreedomDispatcherFactory func(*testing.T) routing.Dispatcher
+
+func freedomDispatcher(t *testing.T) routing.Dispatcher { return TestFreedomDispatcherFactory(t) }
 
 // udpEcho 在 127.0.0.1 的随机端口上起一个回显,回的是 "<tag>:<收到的内容>" ——
 // 数据报到底进了哪个目标,看前缀就知道。

@@ -6,11 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // recordingDispatcher 记下被拨的目标,并把会话写进来的上行数据收集起来。
@@ -20,21 +19,21 @@ type recordingDispatcher struct {
 	up    *pipe.Reader
 }
 
-func (d *recordingDispatcher) Type() interface{} { return routing.DispatcherType() }
+func (d *recordingDispatcher) Type() interface{} { return nil }
 func (d *recordingDispatcher) Start() error      { return nil }
 func (d *recordingDispatcher) Close() error      { return nil }
-func (d *recordingDispatcher) DispatchLink(context.Context, net.Destination, *transport.Link) error {
+func (d *recordingDispatcher) DispatchLink(context.Context, net.Destination, *buf.Link) error {
 	return nil
 }
 
-func (d *recordingDispatcher) Dispatch(_ context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *recordingDispatcher) Dispatch(_ context.Context, dest net.Destination) (*buf.Link, error) {
 	upR, upW := pipe.New(pipe.WithoutSizeLimit())
 	downR, _ := pipe.New(pipe.WithoutSizeLimit())
 	d.mu.Lock()
 	d.dests = append(d.dests, dest)
 	d.up = upR
 	d.mu.Unlock()
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
 
 func (d *recordingDispatcher) snapshot() ([]net.Destination, *pipe.Reader) {

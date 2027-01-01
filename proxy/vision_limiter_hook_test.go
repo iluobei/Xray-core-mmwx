@@ -79,7 +79,7 @@ func TestVisionWriterHookOnlyOnClientSide(t *testing.T) {
 				state.Inbound.IsPadding = false
 				state.Inbound.DownlinkWriterDirectCopy = true
 			}
-			w := NewVisionWriter(buf.Discard, state, tc.isUplink, ctxWithInboundUser("alice"), sinkConn{}, nil, nil)
+			w := NewVisionWriter(buf.Discard, state, tc.isUplink, ctxWithInboundUser("alice"), sinkConn{}, nil)
 
 			b := buf.New()
 			b.WriteString("payload")
@@ -117,7 +117,7 @@ func TestVisionReaderHookOnlyOnClientSide(t *testing.T) {
 
 			rawInput := new(bytes.Buffer)
 			r := NewVisionReader(&onceReader{mb: buf.MultiBuffer{padded}}, state, tc.isUplink, ctx, sinkConn{},
-				bytes.NewReader(nil), &rawInput, nil)
+				bytes.NewReader(nil), &rawInput)
 			mb, err := r.ReadMultiBuffer()
 			if err != nil {
 				t.Fatalf("ReadMultiBuffer: %v", err)

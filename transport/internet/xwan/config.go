@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/apernet/quic-go"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
@@ -49,10 +48,4 @@ func quicConfig(p *internet.QuicParams) *quic.Config {
 	c.DisablePathMTUDiscovery = p.DisablePathMtuDiscovery || runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin"
 	c.MaxDatagramFrameSize = hysteria.MaxDatagramFrameSize
 	return c
-}
-
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(protocolName, func() any {
-		return &hysteria.Config{UdpIdleTimeout: 60}
-	}))
 }

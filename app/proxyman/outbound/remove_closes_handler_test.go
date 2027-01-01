@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/transport"
 )
 
 // closeCountingHandler 实现 outbound.Handler,只为记录 Close 被调用过几次。
@@ -15,12 +15,12 @@ type closeCountingHandler struct {
 	closed atomic.Int32
 }
 
-func (h *closeCountingHandler) Tag() string                                        { return h.tag }
-func (h *closeCountingHandler) Dispatch(ctx context.Context, link *transport.Link) {}
-func (h *closeCountingHandler) SenderSettings() *serial.TypedMessage               { return nil }
-func (h *closeCountingHandler) ProxySettings() *serial.TypedMessage                { return nil }
-func (h *closeCountingHandler) Start() error                                       { return nil }
-func (h *closeCountingHandler) Close() error                                       { h.closed.Add(1); return nil }
+func (h *closeCountingHandler) Tag() string                                  { return h.tag }
+func (h *closeCountingHandler) Dispatch(ctx context.Context, link *buf.Link) {}
+func (h *closeCountingHandler) SenderSettings() *serial.TypedMessage         { return nil }
+func (h *closeCountingHandler) ProxySettings() *serial.TypedMessage          { return nil }
+func (h *closeCountingHandler) Start() error                                 { return nil }
+func (h *closeCountingHandler) Close() error                                 { h.closed.Add(1); return nil }
 
 // 移除出站必须 Close 它,否则它持有的资源不释放。
 //

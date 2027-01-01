@@ -30,12 +30,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // echoDispatcher 每次 Dispatch 返回一根新管道的两端。server 把客户端数据写进
@@ -47,12 +47,12 @@ func (echoDispatcher) Type() interface{} { return nil }
 func (echoDispatcher) Start() error      { return nil }
 func (echoDispatcher) Close() error      { return nil }
 
-func (echoDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (echoDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	r, w := pipe.New(pipe.WithoutSizeLimit())
-	return &transport.Link{Reader: r, Writer: w}, nil
+	return &buf.Link{Reader: r, Writer: w}, nil
 }
 
-func (echoDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *transport.Link) error {
+func (echoDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	return nil
 }
 
@@ -307,7 +307,7 @@ func verifyUninterrupted(t *testing.T, ls *liveStream, from, to time.Time) {
 // TestSnellLiveStreamSurvivesUserChurn:v4 入站,一条活跃连接 + 并发增删用户。
 func TestSnellLiveStreamSurvivesUserChurn(t *testing.T) {
 	srv := &Server{
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		users: []*protocol.MemoryUser{
 			snellUser("keep@x", "psk-keep", 4),
 			snellUser("spare@x", "psk-spare", 4), // 占位,保证 RemoveUser 永远不会去删最后一个
@@ -324,7 +324,7 @@ func TestSnellLiveStreamSurvivesUserChurn(t *testing.T) {
 // 采样侧必须察觉。
 func TestSnellLiveStreamHarnessDetectsBreak(t *testing.T) {
 	srv := &Server{
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		users: []*protocol.MemoryUser{
 			snellUser("keep@x", "psk-keep", 4),
 			snellUser("spare@x", "psk-spare", 4),
@@ -359,7 +359,7 @@ func TestSnellLiveStreamHarnessDetectsBreak(t *testing.T) {
 // (identifyV6Shaped)和另一套 reader/writer,一并钉住。
 func TestSnellV6LiveStreamSurvivesUserChurn(t *testing.T) {
 	srv := &Server{
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		users: []*protocol.MemoryUser{
 			snellUser("keep@x", "v6-psk-keep-000000", 6),
 			snellUser("spare@x", "v6-psk-spare-00000", 6),

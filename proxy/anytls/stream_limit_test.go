@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
 )
 
 // 帧长是 16 位,设置帧可以超过单个池缓冲(8192):会话照常,不能退出进程。
@@ -36,7 +36,7 @@ func TestPendingStreamExpires(t *testing.T) {
 	one := newGateWriter()
 	one.release()
 	oneLink, _ := gateLink(one)
-	s, p, exited := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{1001: oneLink}})
+	s, p, exited := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{1001: oneLink}})
 	p.sendAsync(
 		holFrame(cmdSYN, 1, nil),
 		holFrame(cmdPSH, 1, holAddr(t, "1.1.1.1:1001")),

@@ -3,9 +3,9 @@ package wireguard
 import (
 	"context"
 	"encoding/hex"
+	"github.com/xtls/xray-core/common/utils"
 	"net/netip"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/xtls/xray-core/common"
@@ -22,7 +22,7 @@ func pubHex(b byte) string {
 // peers 是旧形态的匿名 peer,合并上游后在 infra/conf 里就被建成 email 为空的用户,这里照此拼接。
 func newTestServer(t *testing.T, conf *DeviceConfig, peers ...*PeerConfig) (*Server, error) {
 	t.Helper()
-	s := &Server{conf: conf, users: new(sync.Map)}
+	s := &Server{conf: conf, users: new(utils.TypedSyncMap[[32]byte, *protocol.MemoryUser])}
 	all, err := collectDeviceUsers(append(conf.Users, anonymous(peers)...))
 	if err != nil {
 		return s, err

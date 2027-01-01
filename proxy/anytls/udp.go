@@ -11,7 +11,6 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/singbridge"
-	"github.com/xtls/xray-core/transport"
 )
 
 // feedUDPUplink 把一条 UoT 流的 PSH 帧体放进这条流的上行队列(由 handleUDPStream 解码)。
@@ -36,7 +35,7 @@ func (s *session) feedUDPUplink(st *stream, length int) error {
 // 这条 link(freedom 用单一 UDP socket 出站 = endpoint-independent = full-cone);下行逐包封 UoT 帧回客户端。
 //
 // 权威 sing-box 是靠 uot.NewServerConn 逐包解目标 + 单 PacketConn 出站拿到 full-cone;fork 把 UoT
-// 内嵌进 xray-core,这里用等价逻辑桥接到 xray 的 transport.Link(buf.UDP 即逐包目标)。
+// 内嵌进 xray-core,这里用等价逻辑桥接到 xray 的 buf.Link(buf.UDP 即逐包目标)。
 // 注意:逐包地址用 uot.AddrParser(IPv4 类型字节=0x00),不是 uot 请求头用的 M.SocksaddrSerializer(0x01)。
 //
 // ctx 是 handleNewStream 为这条流建的 dispatch ctx(其 cancel 已挂在 st.cancel 上)。
@@ -159,7 +158,7 @@ func uotPlaceholderDest(d net.Destination) bool {
 
 // udpDownlink 从 freedom link 读回 UDP 包,逐包封成 UoT 帧发回客户端:
 // not-connected 每包带源地址前缀 [src addr][uint16 len][payload];connected 只 [uint16 len][payload]。
-func (s *session) udpDownlink(st *stream, link *transport.Link) {
+func (s *session) udpDownlink(st *stream, link *buf.Link) {
 	var sources udpSources
 	for {
 		mb, err := link.Reader.ReadMultiBuffer()

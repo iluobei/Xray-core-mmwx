@@ -12,8 +12,8 @@ import (
 func TestPlainOutboundOnPublicAddressStillBuilds(t *testing.T) {
 	for _, tc := range []struct{ name, raw string }{
 		{"vless 简写", `{"protocol":"vless","tag":"relay-out-1","settings":{"address":"8.8.8.8","port":40000,"id":"27848739-7e62-4138-9fd3-098a63964b6b","encryption":"none"}}`},
-		{"vless vnext", `{"protocol":"vless","tag":"routed-1","settings":{"vnext":[{"address":"example.com","port":40000,"users":[{"id":"27848739-7e62-4138-9fd3-098a63964b6b","encryption":"none"}]}]}}`},
-		{"trojan", `{"protocol":"trojan","tag":"tj-1","settings":{"servers":[{"address":"8.8.8.8","port":443,"password":"p"}]}}`},
+		{"vless domain", `{"protocol":"vless","tag":"routed-1","settings":{"address":"example.com","port":40000,"id":"27848739-7e62-4138-9fd3-098a63964b6b","encryption":"none"}}`},
+		{"trojan", `{"protocol":"trojan","tag":"tj-1","settings":{"address":"8.8.8.8","port":443,"password":"p"}}`},
 	} {
 		var c OutboundDetourConfig
 		if err := json.Unmarshal([]byte(tc.raw), &c); err != nil {

@@ -26,7 +26,8 @@ func (c *shortStatsConn) Write(b []byte) (int, error) {
 
 func TestWriterCountsActualBytesOnce(t *testing.T) {
 	c := new(shortStatsConn)
-	count := new(stats.Counter)
+	sm, _ := stats.NewManager(t.Context(), &stats.Config{})
+	count, _ := sm.GetOrRegisterCounter("write")
 	w := buf.NewBufferedWriter(buf.NewWriter(&stat.CounterConnection{Connection: c, WriteCounter: count}))
 	if _, err := w.Write([]byte("one")); err != nil || count.Value() != 0 {
 		t.Fatal("counted before flush")

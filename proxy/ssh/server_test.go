@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -40,11 +40,11 @@ type dispatchCall struct {
 func (*recordingDispatcher) Type() interface{} { return nil }
 func (*recordingDispatcher) Start() error      { return nil }
 func (*recordingDispatcher) Close() error      { return nil }
-func (*recordingDispatcher) DispatchLink(context.Context, xnet.Destination, *transport.Link) error {
+func (*recordingDispatcher) DispatchLink(context.Context, xnet.Destination, *buf.Link) error {
 	return nil
 }
 
-func (d *recordingDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d *recordingDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	inb := session.InboundFromContext(ctx)
 	call := dispatchCall{dest: dest, name: inb.Name, source: inb.Source.Address.String()}
 	if inb.User != nil {
@@ -58,7 +58,7 @@ func (d *recordingDispatcher) Dispatch(ctx context.Context, dest xnet.Destinatio
 		return nil, errors.New("connection limit reached")
 	}
 	r, w := pipe.New(pipe.WithoutSizeLimit())
-	return &transport.Link{Reader: r, Writer: w}, nil
+	return &buf.Link{Reader: r, Writer: w}, nil
 }
 
 func (d *recordingDispatcher) last() dispatchCall {
@@ -114,7 +114,7 @@ func startServer(t *testing.T, users ...*protocol.User) *testServer {
 	t.Cleanup(func() { guardDelayStep, guardDelayMax = oldStep, oldMax })
 
 	hostPEM, hostPub := testHostKey(t)
-	srv, err := newServer(policy.DefaultManager{}, &ServerConfig{Users: users, HostKey: hostPEM})
+	srv, err := newServer(new(policy.Instance), &ServerConfig{Users: users, HostKey: hostPEM})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,13 +525,13 @@ func TestAuthGuardPolicy(t *testing.T) {
 }
 
 func TestZeroUsersAndConfigValidation(t *testing.T) {
-	if _, err := newServer(policy.DefaultManager{}, &ServerConfig{}); err != nil {
+	if _, err := newServer(new(policy.Instance), &ServerConfig{}); err != nil {
 		t.Fatalf("zero users should be allowed (rejects everyone): %v", err)
 	}
-	if _, err := newServer(policy.DefaultManager{}, &ServerConfig{HostKey: "garbage"}); err == nil {
+	if _, err := newServer(new(policy.Instance), &ServerConfig{HostKey: "garbage"}); err == nil {
 		t.Fatal("bad host key accepted")
 	}
-	if _, err := newServer(policy.DefaultManager{}, &ServerConfig{ServerVersion: "OpenSSH"}); err == nil {
+	if _, err := newServer(new(policy.Instance), &ServerConfig{ServerVersion: "OpenSSH"}); err == nil {
 		t.Fatal("bad version accepted")
 	}
 	if _, err := (&Account{Username: "u"}).AsAccount(); err == nil {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	routing_session "github.com/xtls/xray-core/features/routing/session"
 )
 
 // 运行期换路由规则时,判定路径不能读到"改了一半"的规则集。
@@ -60,11 +59,11 @@ func TestRouterRulesAreRaceFreeUnderReload(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for !stop.Load() {
-				ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+				ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 					Target: net.TCPDestination(net.DomainAddress("a.example.com"), 80),
-				}})
-				route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
-				if err != nil || route.GetOutboundTag() != "direct" {
+				})
+				route, err := r.PickRoute(ContextFromSession(ctx))
+				if err != nil || route.OutboundTag != "direct" {
 					bad.Add(1)
 				}
 				reads.Add(1)
@@ -108,14 +107,14 @@ func TestRouterReloadDoesNotLoseAlwaysPresentRule(t *testing.T) {
 		{"a.example.com", "direct"},
 		{"b.example.com", "proxy"},
 	} {
-		ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{
+		ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{
 			Target: net.TCPDestination(net.DomainAddress(tc.domain), 80),
-		}})
-		route, err := r.PickRoute(routing_session.AsRoutingContext(ctx))
+		})
+		route, err := r.PickRoute(ContextFromSession(ctx))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.domain, err)
 		}
-		if got := route.GetOutboundTag(); got != tc.want {
+		if got := route.OutboundTag; got != tc.want {
 			t.Fatalf("%s: 命中 %q,期望 %q", tc.domain, got, tc.want)
 		}
 	}

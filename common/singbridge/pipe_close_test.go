@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/transport/pipe"
+	"github.com/xtls/xray-core/common/pipe"
 )
 
 // 上行读完时,sing 的 CopyConn 会对 source 调 CloseWrite。它必须真的关掉 link.Writer:

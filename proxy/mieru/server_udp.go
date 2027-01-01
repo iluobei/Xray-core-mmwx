@@ -10,13 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -205,7 +204,7 @@ type udpServerSession struct {
 	base       *session.Inbound
 	user       *protocol.MemoryUser
 	dispatcher routing.Dispatcher
-	link       *transport.Link
+	link       *buf.Link
 	closeOnce  sync.Once
 	onShutdown func()
 

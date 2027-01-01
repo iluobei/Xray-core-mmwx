@@ -12,13 +12,12 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
 )
 
 func unhex(s string) []byte { return common.Must2(hex.DecodeString(s)) }
 
 // udpEcho 把每个包原样发回,来源 = 当初的目标(同 freedom:域名目标的回包来源还是那个域名)。
-func udpEcho(ctx context.Context, dest xnet.Destination, link *transport.Link) {
+func udpEcho(ctx context.Context, dest xnet.Destination, link *buf.Link) {
 	for {
 		mb, err := link.Reader.ReadMultiBuffer()
 		if err != nil {
@@ -117,7 +116,7 @@ func TestUoT(t *testing.T) {
 }
 
 func TestUoTUnresolvableSource(t *testing.T) {
-	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *transport.Link) {
+	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *buf.Link) {
 		common.Must2(link.Reader.ReadMultiBuffer())
 		bad, good := buf.New(), buf.New()
 		badFrom, goodFrom := xnet.UDPDestination(xnet.DomainAddress("nope.invalid"), 1), xnet.UDPDestination(xnet.LocalHostIP, 2)

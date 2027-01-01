@@ -18,9 +18,9 @@ type TransportProtocol string
 func (p TransportProtocol) Build() (string, error) {
 	switch strings.ToLower(string(p)) {
 	case "raw", "tcp":
-		return "tcp", nil
+		return "raw", nil
 	case "xhttp", "splithttp":
-		return "splithttp", nil
+		return "xhttp", nil
 	case "kcp", "mkcp":
 		return "mkcp", nil
 	case "grpc":
@@ -77,7 +77,7 @@ type StreamConfig struct {
 func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 	config := &internet.StreamConfig{
 		Port:         uint32(c.Port),
-		ProtocolName: "tcp",
+		ProtocolName: "raw",
 	}
 	if c.Address != nil {
 		config.Address = c.Address.Build()
@@ -118,7 +118,7 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 			}
 		}
 	case "reality":
-		if config.ProtocolName != "tcp" && config.ProtocolName != "splithttp" && config.ProtocolName != "grpc" {
+		if config.ProtocolName != "raw" && config.ProtocolName != "xhttp" && config.ProtocolName != "grpc" {
 			return nil, errors.New("REALITY only supports RAW, XHTTP and gRPC for now.")
 		}
 		if c.REALITYSettings == nil {
@@ -146,7 +146,7 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 			return nil, errors.New("Failed to build RAW config.").Base(err)
 		}
 		config.TransportSettings = append(config.TransportSettings, &internet.TransportConfig{
-			ProtocolName: "tcp",
+			ProtocolName: "raw",
 			Settings:     serial.ToTypedMessage(ts),
 		})
 	}
@@ -159,7 +159,7 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 			return nil, errors.New("Failed to build XHTTP config.").Base(err)
 		}
 		config.TransportSettings = append(config.TransportSettings, &internet.TransportConfig{
-			ProtocolName: "splithttp",
+			ProtocolName: "xhttp",
 			Settings:     serial.ToTypedMessage(hs),
 		})
 	}
@@ -291,6 +291,9 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
 		if config.QuicParams != nil && (config.QuicParams.Congestion == "brutal" || config.QuicParams.Congestion == "force-brutal") {
 			return nil, errors.New(`XDRIVE: brutal is for Hysteria servers, over h3 "congestion" is "bbr" or "reno", not "`, config.QuicParams.Congestion, `"`)
 		}
+	}
+	if config.ProtocolName == "xhttp" && config.QuicParams != nil && config.QuicParams.Congestion == "brutal" {
+		return nil, errors.New(`XHTTP: "brutal" is for Hysteria, use "force-brutal", "bbr" or "reno"`)
 	}
 
 	return config, nil

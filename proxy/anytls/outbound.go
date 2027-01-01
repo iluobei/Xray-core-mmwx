@@ -4,18 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	proxymanout "github.com/xtls/xray-core/app/proxyman/outbound"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/retry"
 	sessionctx "github.com/xtls/xray-core/common/session"
-	core "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
@@ -27,8 +27,9 @@ const (
 )
 
 type Client struct {
+	parent        *proxymanout.Handler
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 
 	idleSessionCheckInterval time.Duration
 	idleSessionTimeout       time.Duration
@@ -66,8 +67,9 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 	v := core.MustFromContext(ctx)
 	client := &Client{
+		parent:                   proxymanout.FromContext(ctx),
 		server:                   server,
-		policyManager:            v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager:            v.Policy,
 		idleSessionCheckInterval: defaultIdleSessionCheckInterval,
 		idleSessionTimeout:       defaultIdleSessionTimeout,
 		minIdleSession:           defaultMinIdleSession,
@@ -86,14 +88,18 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	return client, nil
 }
 
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := sessionctx.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+func (*Client) Name() string { return "anytls" }
+
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
+	return c.process(ctx, link, c.parent)
+}
+
+func (c *Client) process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+	ob := sessionctx.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
 	ob.Name = "anytls"
-	ob.CanSpliceCopy = 3
 	destination := ob.Target
 
 	server := c.server

@@ -19,11 +19,10 @@ import (
 
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	sessionctx "github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 )
 
 // ---- 测试用出站 ----
@@ -98,25 +97,25 @@ func (failWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 
 // holDispatcher 按目标端口给出预先登记的 link;没登记的端口给一条直接吞数据、没有下行的 link。
 type holDispatcher struct {
-	links map[xnet.Port]*transport.Link
+	links map[xnet.Port]*buf.Link
 }
 
 func (*holDispatcher) Type() interface{} { return nil }
 func (*holDispatcher) Start() error      { return nil }
 func (*holDispatcher) Close() error      { return nil }
-func (d *holDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d *holDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	if l := d.links[dest.Port]; l != nil {
 		return l, nil
 	}
-	return &transport.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}}, nil
+	return &buf.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}}, nil
 }
-func (d *holDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *transport.Link) error {
+func (d *holDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	return nil
 }
 
-func gateLink(w buf.Writer) (*transport.Link, *blockingReader) {
+func gateLink(w buf.Writer) (*buf.Link, *blockingReader) {
 	r := &blockingReader{done: make(chan struct{})}
-	return &transport.Link{Reader: r, Writer: w}, r
+	return &buf.Link{Reader: r, Writer: w}, r
 }
 
 // ---- 测试用客户端 ----
@@ -250,7 +249,7 @@ func startHOLSessionWith(t *testing.T, disp routing.Dispatcher, settings string)
 	s.fw = newFrameWriter(s.bw)
 	s.peerVersion = 1
 	// 同 inbound worker:连接 ctx 里带一份 Outbound 与 Content,会话上所有流都从它派生。
-	ctx := sessionctx.ContextWithContent(sessionctx.ContextWithOutbounds(context.Background(), []*sessionctx.Outbound{{}}), &sessionctx.Content{})
+	ctx := sessionctx.ContextWithContent(sessionctx.ContextWithOutbound(context.Background(), &sessionctx.Outbound{}), &sessionctx.Content{})
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
@@ -303,7 +302,7 @@ func TestNewStreamNotBlockedBySlowStreamUplink(t *testing.T) {
 	fast.release()
 	slowLink, _ := gateLink(slow)
 	fastLink, _ := gateLink(fast)
-	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{1001: slowLink, 1002: fastLink}})
+	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{1001: slowLink, 1002: fastLink}})
 	t.Cleanup(slow.release)
 
 	p.sendAsync(
@@ -338,7 +337,7 @@ func TestNewStreamNotBlockedBySlowUoTUplink(t *testing.T) {
 	fast.release()
 	slowLink, _ := gateLink(slow)
 	fastLink, _ := gateLink(fast)
-	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{53: slowLink, 1002: fastLink}})
+	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{53: slowLink, 1002: fastLink}})
 	t.Cleanup(slow.release)
 
 	p.sendAsync(holUoTOpen(t, 1, "8.8.8.8:53", 3)...)
@@ -369,7 +368,7 @@ func TestNewStreamNotBlockedBySlowRawUDPUplink(t *testing.T) {
 	fast.release()
 	slowLink, _ := gateLink(slow)
 	fastLink, _ := gateLink(fast)
-	_, p, _ := startHOLSessionWith(t, &holDispatcher{links: map[xnet.Port]*transport.Link{53: slowLink, 1002: fastLink}},
+	_, p, _ := startHOLSessionWith(t, &holDispatcher{links: map[xnet.Port]*buf.Link{53: slowLink, 1002: fastLink}},
 		"v=2\nclient=xray\npadding-md5=00")
 	t.Cleanup(slow.release)
 
@@ -413,7 +412,7 @@ func TestUplinkKeepsOrderUnderBackpressure(t *testing.T) {
 	w := newGateWriter()
 	w.release()
 	slowLink, _ := gateLink(&slowWriter{w: w, delay: time.Millisecond})
-	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{1001: slowLink}})
+	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{1001: slowLink}})
 
 	p.sendAsync(holFrame(cmdSYN, 1, nil), holFrame(cmdPSH, 1, holAddr(t, "1.1.1.1:1001")))
 	if !p.expect(cmdSYNACK, 1, 2*time.Second) {
@@ -469,7 +468,7 @@ func (s *slowWriter) Close() error { return s.w.Close() }
 func TestFinDrainsQueuedUplinkWithoutBlockingSession(t *testing.T) {
 	w := newGateWriter()
 	link, _ := gateLink(w)
-	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{1001: link}})
+	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{1001: link}})
 	t.Cleanup(w.release)
 
 	p.sendAsync(holFrame(cmdSYN, 1, nil), holFrame(cmdPSH, 1, holAddr(t, "1.1.1.1:1001")))
@@ -532,9 +531,8 @@ type targetDispatcher struct {
 func (*targetDispatcher) Type() interface{} { return nil }
 func (*targetDispatcher) Start() error      { return nil }
 func (*targetDispatcher) Close() error      { return nil }
-func (d *targetDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
-	obs := sessionctx.OutboundsFromContext(ctx)
-	ob := obs[len(obs)-1]
+func (d *targetDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
+	ob := sessionctx.OutboundFromContext(ctx)
 	ob.Target = dest
 	d.wg.Add(1)
 	go func() {
@@ -544,9 +542,9 @@ func (d *targetDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) 
 		d.got[dest.Port] = ob.Target.Port
 		d.mu.Unlock()
 	}()
-	return &transport.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}}, nil
+	return &buf.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}}, nil
 }
-func (d *targetDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *transport.Link) error {
+func (d *targetDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	return nil
 }
 
@@ -589,7 +587,7 @@ func TestUplinkWriteErrorEndsOnlyThatStream(t *testing.T) {
 	ok := newGateWriter()
 	ok.release()
 	okLink, _ := gateLink(ok)
-	_, p, exited := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{1001: failLink, 1002: okLink}})
+	_, p, exited := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{1001: failLink, 1002: okLink}})
 
 	p.sendAsync(
 		holFrame(cmdSYN, 1, nil),
@@ -634,7 +632,7 @@ func fillQueueFrames(sid uint32) [][]byte {
 func TestFullQueueBackpressureInterruptedByStreamEnd(t *testing.T) {
 	w := newGateWriter()
 	link, downlink := gateLink(w)
-	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{1001: link}})
+	_, p, _ := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{1001: link}})
 
 	frames := [][]byte{holFrame(cmdSYN, 1, nil), holFrame(cmdPSH, 1, holAddr(t, "1.1.1.1:1001"))}
 	frames = append(frames, fillQueueFrames(1)...)
@@ -661,7 +659,7 @@ func TestFullQueueBackpressureInterruptedByStreamEnd(t *testing.T) {
 func TestFullQueueBackpressureInterruptedBySessionClose(t *testing.T) {
 	w := newGateWriter()
 	link, _ := gateLink(w)
-	s, p, exited := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*transport.Link{1001: link}})
+	s, p, exited := startHOLSession(t, &holDispatcher{links: map[xnet.Port]*buf.Link{1001: link}})
 
 	frames := [][]byte{holFrame(cmdSYN, 1, nil), holFrame(cmdPSH, 1, holAddr(t, "1.1.1.1:1001"))}
 	frames = append(frames, fillQueueFrames(1)...)
@@ -684,7 +682,7 @@ func TestUplinkGoroutinesExitOnSessionClose(t *testing.T) {
 	runtime.GC()
 	base := runtime.NumGoroutine()
 
-	links := map[xnet.Port]*transport.Link{}
+	links := map[xnet.Port]*buf.Link{}
 	var gates []*gateWriter
 	for _, port := range []xnet.Port{1001, 1002, 1003, 53, 54} {
 		g := newGateWriter()

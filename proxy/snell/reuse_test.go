@@ -24,15 +24,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 const (
@@ -67,10 +66,9 @@ var reuseCommands = []struct {
 	{"connect-v2", commandConnectV2},
 }
 
-// timeoutPolicy 是只改超时的 policy.Manager。默认的 UplinkOnly / DownlinkOnly 都是 1 秒:
+// timeoutPolicy 是只改超时的 *policy.Instance。默认的 UplinkOnly / DownlinkOnly 都是 1 秒:
 // 测「不靠超时也结束了」要把它拉长,测「超时兜底」要把它压短。
 type timeoutPolicy struct {
-	policy.DefaultManager
 	timeouts policy.Timeout
 }
 
@@ -126,7 +124,7 @@ func serveSnellSniffing(t *testing.T, srv *Server, dispatcher routing.Dispatcher
 				defer c.Close()
 				cctx, ccancel := context.WithCancel(ctx)
 				defer ccancel()
-				cctx = session.ContextWithOutbounds(cctx, []*session.Outbound{{}})
+				cctx = session.ContextWithOutbound(cctx, &session.Outbound{})
 				cctx = session.ContextWithInbound(cctx, &session.Inbound{
 					Source: xnet.DestinationFromAddr(c.RemoteAddr()),
 				})
@@ -152,15 +150,15 @@ type byeTarget struct {
 	ctxs  []context.Context
 }
 
-func (d *byeTarget) Type() interface{} { return routing.DispatcherType() }
+func (d *byeTarget) Type() interface{} { return nil }
 func (d *byeTarget) Start() error      { return nil }
 func (d *byeTarget) Close() error      { return nil }
 
-func (d *byeTarget) DispatchLink(context.Context, xnet.Destination, *transport.Link) error {
+func (d *byeTarget) DispatchLink(context.Context, xnet.Destination, *buf.Link) error {
 	return nil
 }
 
-func (d *byeTarget) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d *byeTarget) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	d.mu.Lock()
 	d.dests = append(d.dests, dest.String())
 	d.ctxs = append(d.ctxs, ctx)
@@ -187,7 +185,7 @@ func (d *byeTarget) Dispatch(ctx context.Context, dest xnet.Destination) (*trans
 		}
 		_, _ = io.Copy(io.Discard, up)
 	}()
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
 
 // dispatched 返回到目前为止每次 Dispatch 的目标与 ctx(按先后)。
@@ -207,19 +205,19 @@ func downWrite(down *pipe.Writer, data string) {
 // down 是回给客户端的那一头(Close = 目标正常关连接,Interrupt = 出站失败)。
 type funcTarget func(up io.Reader, down *pipe.Writer)
 
-func (funcTarget) Type() interface{} { return routing.DispatcherType() }
+func (funcTarget) Type() interface{} { return nil }
 func (funcTarget) Start() error      { return nil }
 func (funcTarget) Close() error      { return nil }
 
-func (funcTarget) DispatchLink(context.Context, xnet.Destination, *transport.Link) error {
+func (funcTarget) DispatchLink(context.Context, xnet.Destination, *buf.Link) error {
 	return nil
 }
 
-func (f funcTarget) Dispatch(context.Context, xnet.Destination) (*transport.Link, error) {
+func (f funcTarget) Dispatch(context.Context, xnet.Destination) (*buf.Link, error) {
 	upR, upW := pipe.New(pipe.WithoutSizeLimit())
 	downR, downW := pipe.New(pipe.WithoutSizeLimit())
 	go f(&buf.BufferedReader{Reader: upR}, downW)
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
 
 var (
@@ -851,11 +849,11 @@ func TestSnellReuseIsolatesStreams(t *testing.T) {
 	var outbounds [2]*session.Outbound
 	var contents [2]*session.Content
 	for i, ctx := range ctxs {
-		obs := session.OutboundsFromContext(ctx)
-		if len(obs) == 0 {
+		ob := session.OutboundFromContext(ctx)
+		if ob == nil {
 			t.Fatalf("第 %d 条流的 ctx 里没有 Outbound", i)
 		}
-		outbounds[i], contents[i] = obs[len(obs)-1], session.ContentFromContext(ctx)
+		outbounds[i], contents[i] = ob, session.ContentFromContext(ctx)
 		if contents[i] == nil || !contents[i].SniffingRequest.Enabled || !contents[i].SniffingRequest.RouteOnly {
 			t.Fatalf("第 %d 条流丢了入站的嗅探配置: %+v", i, contents[i])
 		}
@@ -890,7 +888,7 @@ func (v reuseVariant) newClient(serverAddr string) *Client {
 	c := &Client{
 		server: protocol.NewServerSpec(xnet.DestinationFromAddr(mustTCPAddr(serverAddr)),
 			snellUser(reuseEmail, reusePSK, v.version)),
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		obfs:          v.obfsConfig(),
 		version:       v.version,
 		v6Mode:        v.v6Mode,
@@ -926,10 +924,10 @@ func TestSnellOutboundEndsAfterTargetClose(t *testing.T) {
 				t.Fatalf("应用写入: %v", err)
 			}
 
-			ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: testDest}})
+			ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{Target: testDest})
 			done := make(chan error, 1)
 			go func() {
-				done <- v.newClient(addr).Process(ctx, &transport.Link{Reader: appR, Writer: respW}, tcpDialer{})
+				done <- v.newClient(addr).process(ctx, &buf.Link{Reader: appR, Writer: respW}, tcpDialer{})
 			}()
 
 			got := make([]byte, len("bye hi\n"))

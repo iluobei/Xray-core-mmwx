@@ -15,14 +15,13 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
@@ -31,7 +30,7 @@ const protocolName = "naive"
 
 // Server 是 naive 入站。
 type Server struct {
-	policyManager policy.Manager
+	policyManager interface{ ForLevel(uint32) policy.Session }
 	userMu        sync.Mutex // 只串行化写侧
 	users         atomic.Pointer[userTable]
 	decoy         http.Handler
@@ -58,7 +57,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		policyManager: core.MustFromContext(ctx).GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: core.MustFromContext(ctx).Policy,
 		decoy:         decoy,
 	}
 	s.users.Store(newUserTable(users))
@@ -142,10 +141,4 @@ func (s *Server) authenticate(header string) *protocol.MemoryUser {
 		return nil
 	}
 	return s.users.Load().byCred[credentialDigest(string(credential))]
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
 }

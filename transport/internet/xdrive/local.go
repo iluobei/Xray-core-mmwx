@@ -18,7 +18,7 @@ type localStorage struct {
 
 func newLocalStorage(root string) (*localStorage, error) {
 	if root == "" {
-		return nil, errors.New(`empty "remoteFolder"`)
+		return nil, errors.New(`empty "endpoint"`)
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, errors.New("failed to create remote folder").Base(err)
@@ -31,10 +31,14 @@ func (s *localStorage) resolve(name string) (string, error) {
 	if clean == "/" {
 		return "", errors.New("invalid object name: ", name)
 	}
-	if strings.HasPrefix(path.Base(clean), tempPrefix) {
+	local, err := filepath.Localize(clean[1:])
+	if err != nil {
+		return "", errors.New("invalid object name: ", name).Base(err)
+	}
+	if strings.HasPrefix(filepath.Base(local), tempPrefix) {
 		return "", errors.New("reserved object name: ", name)
 	}
-	return filepath.Join(s.root, filepath.FromSlash(clean[1:])), nil
+	return filepath.Join(s.root, local), nil
 }
 
 func (s *localStorage) Put(ctx context.Context, name string, data []byte) error {
@@ -72,7 +76,7 @@ func (s *localStorage) Get(ctx context.Context, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(full)
+	data, err := readFile(ctx, full)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, errNotFound
@@ -114,6 +118,8 @@ func (s *localStorage) List(ctx context.Context, prefix string) ([]Entry, error)
 	}
 	return found, nil
 }
+
+func (s *localStorage) session() backend { return s }
 
 func (s *localStorage) Close() error {
 	return nil

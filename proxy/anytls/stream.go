@@ -9,7 +9,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
 )
 
 // uplinkQueueLimit 是服务端每条流上行队列最多占住的内存(按缓冲实际大小记账,见 push)。
@@ -119,7 +118,7 @@ func (q *uplinkQueue) abort() {
 
 type stream struct {
 	sid  uint32
-	link *transport.Link
+	link *buf.Link
 
 	// cancel 取消本条流专属的 dispatch ctx。dispatcher 在 Dispatch 时对该 ctx 注册了
 	// online-IP 的 RemoveIP(AfterFunc),所以流结束时必须调它,否则在线 IP 直到整个
@@ -153,7 +152,7 @@ type stream struct {
 	uotDest      xnet.Destination
 }
 
-func newStream(sid uint32, link *transport.Link) *stream {
+func newStream(sid uint32, link *buf.Link) *stream {
 	return &stream{
 		sid:  sid,
 		link: link,

@@ -13,12 +13,25 @@ import (
 func TestRetiredClientDrainsXHTTP(t *testing.T) {
 	dest := xnet.TCPDestination(xnet.LocalHostIP, 8443)
 	cfg := &internet.MemoryStreamConfig{ProtocolSettings: &Config{}}
-	_, x := getHTTPClient(t.Context(), dest, cfg)
-	_, y := getHTTPClient(t.Context(), dest, cfg)
+	raw, err := NewDialer(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := raw.(*dialer)
+	_, x, err := d.getHTTPClient(t.Context(), dest, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.AddRunning()
+	_, y, err := d.getHTTPClient(t.Context(), dest, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y.AddRunning()
 	if x == nil || x != y || x.Running.Load() != 2 {
 		t.Fatal("cache did not reuse active client")
 	}
-	cfg.CloseDialers()
+	d.Close()
 	x.DoneRunning()
 	if y.XmuxConn.IsClosed() {
 		t.Fatal("interrupted active transfer")
@@ -27,12 +40,10 @@ func TestRetiredClientDrainsXHTTP(t *testing.T) {
 	if !x.XmuxConn.IsClosed() {
 		t.Fatal("did not close after last stream")
 	}
-	if c, _ := getHTTPClient(t.Context(), dest, cfg); c != nil {
+	if c, _, err := d.getHTTPClient(t.Context(), dest, cfg); c != nil || err == nil {
 		t.Fatal("recreated after Close")
 	}
-	globalDialerAccess.Lock()
-	defer globalDialerAccess.Unlock()
-	if globalDialerMap[dialerConf{dest, cfg}] != nil {
+	if len(d.xmux) != 0 {
 		t.Fatal("leaked XHTTP manager")
 	}
 }

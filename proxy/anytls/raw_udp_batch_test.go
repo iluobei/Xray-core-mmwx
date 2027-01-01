@@ -9,8 +9,7 @@ import (
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
+	"github.com/xtls/xray-core/common/pipe"
 )
 
 // The Xray peer uses one bare PSH per datagram, without an inner length.
@@ -20,7 +19,7 @@ func TestRawUDPBatchBoundaries(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		packets = append(packets, bytes.Repeat([]byte{byte(i + 1)}, 1024))
 	}
-	input := func(t *testing.T) *transport.Link {
+	input := func(t *testing.T) *buf.Link {
 		t.Helper()
 		r, w := pipe.New()
 		for _, p := range packets {
@@ -31,7 +30,7 @@ func TestRawUDPBatchBoundaries(t *testing.T) {
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		return &transport.Link{Reader: r, Writer: buf.Discard}
+		return &buf.Link{Reader: r, Writer: buf.Discard}
 	}
 	check := func(t *testing.T, i int, payload []byte) {
 		t.Helper()

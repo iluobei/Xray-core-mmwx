@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/utils"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport/internet/tagged"
 )
 
@@ -20,12 +20,12 @@ type pingClient struct {
 	httpClient *http.Client
 }
 
-func newPingClient(ctx context.Context, dispatcher routing.Dispatcher, destination string, timeout time.Duration, handler string) *pingClient {
+func newPingClient(dispatcher routing.Dispatcher, destination string, timeout time.Duration, handler string) *pingClient {
 	urls := observatory.ProbeURLs(destination, destination)
 	return &pingClient{
 		destination: destination,
 		fallbacks:   urls[1:],
-		httpClient:  newHTTPClient(ctx, dispatcher, handler, timeout),
+		httpClient:  newHTTPClient(dispatcher, handler, timeout),
 	}
 }
 
@@ -36,15 +36,16 @@ func newDirectPingClient(destination string, timeout time.Duration) *pingClient 
 	}
 }
 
-func newHTTPClient(ctxv context.Context, dispatcher routing.Dispatcher, handler string, timeout time.Duration) *http.Client {
+func newHTTPClient(dispatcher routing.Dispatcher, handler string, timeout time.Duration) *http.Client {
 	tr := &http.Transport{
-		DisableKeepAlives: true,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: timeout,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dest, err := net.ParseDestination(network + ":" + addr)
 			if err != nil {
 				return nil, err
 			}
-			return tagged.Dialer(ctxv, dispatcher, dest, handler)
+			return tagged.Dialer(ctx, dispatcher, dest, handler)
 		},
 	}
 	return &http.Client{
@@ -59,23 +60,29 @@ func newHTTPClient(ctxv context.Context, dispatcher routing.Dispatcher, handler 
 
 // MeasureDelay returns the delay time of the request to dest
 // (dest 不通时依次补试 fallbacks,任一个通就返回它的延迟)
-func (s *pingClient) MeasureDelay(httpMethod string) (time.Duration, error) {
-	d, err := s.measure(httpMethod, s.destination)
+func (s *pingClient) MeasureDelay(ctx context.Context, httpMethod string) (time.Duration, error) {
+	d, err := s.measure(ctx, httpMethod, s.destination)
 	for _, u := range s.fallbacks {
 		if err == nil {
 			break
 		}
-		d, err = s.measure(httpMethod, u)
+		d, err = s.measure(ctx, httpMethod, u)
 	}
 	return d, err
 }
 
-func (s *pingClient) measure(httpMethod, destination string) (time.Duration, error) {
+func (s *pingClient) measure(ctx context.Context, httpMethod, destination string) (time.Duration, error) {
 	if s.httpClient == nil {
 		panic("pingClient not initialized")
 	}
 
-	req, err := http.NewRequest(httpMethod, destination, nil)
+	if s.httpClient.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.httpClient.Timeout)
+		defer cancel()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, httpMethod, destination, nil)
 	if err != nil {
 		return rttFailed, err
 	}

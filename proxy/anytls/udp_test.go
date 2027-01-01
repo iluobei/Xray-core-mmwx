@@ -13,7 +13,6 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/singbridge"
-	"github.com/xtls/xray-core/transport"
 )
 
 // captured 记录写进 freedom link 的一个上行 UDP 包(逐包目标 + payload 副本)。
@@ -52,15 +51,15 @@ func (w queueWriter) Write(p []byte) (int, error) {
 	return len(p), w.q.push(buf.MultiBuffer{b})
 }
 
-type fakeDispatcher struct{ link *transport.Link }
+type fakeDispatcher struct{ link *buf.Link }
 
 func (fakeDispatcher) Type() interface{} { return nil }
 func (fakeDispatcher) Start() error      { return nil }
 func (fakeDispatcher) Close() error      { return nil }
-func (d fakeDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d fakeDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	return d.link, nil
 }
-func (d fakeDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d fakeDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	return nil
 }
 
@@ -68,7 +67,7 @@ func (d fakeDispatcher) DispatchLink(ctx context.Context, dest net.Destination, 
 // 每个包都以正确的 buf.UDP 写进同一条 freedom link(= freedom 单 socket 出站 = full-cone)。
 func TestUDPFullconeUplinkPerPacketDest(t *testing.T) {
 	capCh := make(chan captured, 8)
-	link := &transport.Link{Reader: eofReader{}, Writer: &captureWriter{ch: capCh}}
+	link := &buf.Link{Reader: eofReader{}, Writer: &captureWriter{ch: capCh}}
 	s := &session{
 		dispatcher: fakeDispatcher{link: link},
 		streams:    make(map[uint32]*stream),
@@ -144,7 +143,7 @@ func TestUDPFullconeDownlinkFraming(t *testing.T) {
 
 	src := net.UDPDestination(net.ParseAddress("1.1.1.1"), 5301)
 	st := &stream{sid: 7, uotConnected: false, uotDest: net.UDPDestination(net.ParseAddress("8.8.8.8"), 53)}
-	link := &transport.Link{Reader: &oneShotUDPReader{src: src, payload: "reply-a"}}
+	link := &buf.Link{Reader: &oneShotUDPReader{src: src, payload: "reply-a"}}
 
 	s.udpDownlink(st, link)
 
@@ -188,7 +187,7 @@ func TestUDPFullconeDownlinkDomainSourceBecomesIP(t *testing.T) {
 
 	dest := net.UDPDestination(net.ParseAddress("localhost"), 3478)
 	st := &stream{sid: 9, uotConnected: false, uotDest: dest}
-	link := &transport.Link{Reader: &oneShotUDPReader{src: dest, payload: "stun-reply"}}
+	link := &buf.Link{Reader: &oneShotUDPReader{src: dest, payload: "stun-reply"}}
 
 	s.udpDownlink(st, link)
 

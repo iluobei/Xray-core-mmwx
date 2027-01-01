@@ -1,4 +1,4 @@
-# MMWX 对 github.com/xtls/reality v0.0.0-20261014101318-83f621788ca8 的补丁
+# MMWX 对 github.com/xtls/reality v0.0.0-20261108101329-4bb46b2afd8b 的补丁
 
 与官方 Xray-core v26.10.21 用的是同一版。这一版跟上了 Go 1.27 的 crypto/tls(此前的 20260908 停在 2025-05 的 Go 开发版,
 缺 CVE-2025-61730 / CVE-2026-32283 / CVE-2026-56862 / CVE-2025-58189 的修复)。

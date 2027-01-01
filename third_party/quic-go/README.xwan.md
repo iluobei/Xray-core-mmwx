@@ -1,6 +1,6 @@
 # QUIC DATAGRAM buffer management
 
-Runtime sources of `github.com/apernet/quic-go@v0.61.1-0.20260806010916-184d081eef3e`, including the upstream license.
+Runtime sources of `github.com/apernet/quic-go@v0.65.1-0.20261109005002-2895f039137a`, including the upstream license.
 This snapshot excludes examples, tools, integration tests and fixtures. The DATAGRAM
 parser tests are retained. See the project-specific queue and buffer tests here.
 
@@ -30,6 +30,6 @@ stays exhausted across two idle checks. A delayed consumer can still have
 queued frames, so it is unsafe to discard the entire outstanding count.
 
 Use the same module replacement in any consuming Go main module. To update, compare
-against the pinned module with `go mod download -json github.com/apernet/quic-go@v0.61.1-0.20260806010916-184d081eef3e`
+against the pinned module with `go mod download -json github.com/apernet/quic-go@v0.65.1-0.20261109005002-2895f039137a`
 and reapply the DATAGRAM, ACK and socket changes. Run the tests from the parent module with
 `go test -race github.com/apernet/quic-go github.com/apernet/quic-go/internal/wire github.com/apernet/quic-go/internal/ackhandler`.

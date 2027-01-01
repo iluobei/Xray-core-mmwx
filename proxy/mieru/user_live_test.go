@@ -26,12 +26,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // echoDispatcher 每次 Dispatch 返回一根新管道的两端。server 把客户端数据写进
@@ -43,12 +43,12 @@ func (echoDispatcher) Type() interface{} { return nil }
 func (echoDispatcher) Start() error      { return nil }
 func (echoDispatcher) Close() error      { return nil }
 
-func (echoDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (echoDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	r, w := pipe.New(pipe.WithoutSizeLimit())
-	return &transport.Link{Reader: r, Writer: w}, nil
+	return &buf.Link{Reader: r, Writer: w}, nil
 }
 
-func (echoDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *transport.Link) error {
+func (echoDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	return nil
 }
 
@@ -382,7 +382,7 @@ const churnRounds = 30
 // 采样侧必须察觉。
 func TestMieruLiveStreamHarnessDetectsBreak(t *testing.T) {
 	srv := &Server{
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		users: []*protocol.MemoryUser{
 			mieruUser(t, "keep@x", "ukeep", "pkeep"),
 			mieruUser(t, "spare@x", "uspare", "pspare"),
@@ -416,7 +416,7 @@ func TestMieruLiveStreamHarnessDetectsBreak(t *testing.T) {
 func TestMieruLiveStreamSurvivesUserChurn(t *testing.T) {
 	ctx := context.Background()
 	srv := &Server{
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		users: []*protocol.MemoryUser{
 			mieruUser(t, "keep@x", "ukeep", "pkeep"),
 			mieruUser(t, "spare@x", "uspare", "pspare"), // 占位,保证 RemoveUser 永远不会去删最后一个

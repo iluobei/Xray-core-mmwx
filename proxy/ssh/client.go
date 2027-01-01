@@ -10,22 +10,21 @@ import (
 	"context"
 	crand "crypto/rand"
 	goerrors "errors"
+	proxymanout "github.com/xtls/xray-core/app/proxyman/outbound"
 	"math/big"
 	"net"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -50,9 +49,10 @@ var clientVersions = []string{
 
 // Client 是 SSH 出站处理器。
 type Client struct {
+	parent        *proxymanout.Handler
 	server        xnet.Destination
 	config        *gossh.ClientConfig
-	policyManager policy.Manager
+	policyManager *policy.Instance
 
 	mu     sync.Mutex
 	conn   *gossh.Client // 当前共用的 SSH 连接;断了置 nil
@@ -62,10 +62,14 @@ type Client struct {
 // NewClient 按配置建 SSH 出站。
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	v := core.MustFromContext(ctx)
-	return newClient(v.GetFeature(policy.ManagerType()).(policy.Manager), config)
+	c, err := newClient(v.Policy, config)
+	if err == nil {
+		c.parent = proxymanout.FromContext(ctx)
+	}
+	return c, err
 }
 
-func newClient(pm policy.Manager, config *ClientConfig) (*Client, error) {
+func newClient(pm *policy.Instance, config *ClientConfig) (*Client, error) {
 	if config.GetAddress() == nil {
 		return nil, errors.New("ssh: server address not specified")
 	}
@@ -81,6 +85,7 @@ func newClient(pm policy.Manager, config *ClientConfig) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
+
 		server:        xnet.TCPDestination(config.Address.AsAddress(), xnet.Port(port)),
 		config:        cc,
 		policyManager: pm,
@@ -291,14 +296,18 @@ func (c *Client) openChannel(ctx context.Context, dialer internet.Dialer, target
 }
 
 // Process 实现 proxy.Outbound。
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+func (*Client) Name() string { return "ssh" }
+
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
+	return c.process(ctx, link, c.parent)
+}
+
+func (c *Client) process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
 	ob.Name = "ssh"
-	ob.CanSpliceCopy = 3
 	target := ob.Target
 	if target.Network == xnet.Network_UDP {
 		return errors.New("UDP is not supported by SSH outbound")
@@ -349,10 +358,4 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 		return errors.New("connection ends").Base(err)
 	}
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewClient(ctx, config.(*ClientConfig))
-	}))
 }

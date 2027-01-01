@@ -17,10 +17,8 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/infra/conf/serial"
-	_ "github.com/xtls/xray-core/main/distro/all"
+
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
 )
@@ -175,7 +173,7 @@ func tryUDP(client *core.Instance, to gonet.Addr, sizes ...int) error {
 }
 
 func counter(v *core.Instance, name string) int64 {
-	c := v.GetFeature(stats.ManagerType()).(stats.Manager).GetCounter(name)
+	c := v.Stats.GetCounter(name)
 	if c == nil {
 		return -1
 	}
@@ -259,11 +257,11 @@ func TestUsers(t *testing.T) {
 	if err := tryTCP(client, to, 10); err == nil {
 		t.Fatal("a wrong password works")
 	}
-	handler, err := server.GetFeature(inbound.ManagerType()).(inbound.Manager).GetHandler(context.Background(), "in")
+	handler, err := server.Inbound.GetHandler(context.Background(), "in")
 	if err != nil {
 		t.Fatal(err)
 	}
-	users := handler.(proxy.GetInbound).GetInbound().(proxy.UserManager)
+	users := handler.Proxy.(proxy.UserManager)
 	other, err := (&account.Account{Auth: "other"}).AsAccount()
 	if err != nil {
 		t.Fatal(err)

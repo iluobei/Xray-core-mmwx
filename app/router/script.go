@@ -9,7 +9,6 @@ import (
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/log"
 	xlua "github.com/xtls/xray-core/common/lua"
-	"github.com/xtls/xray-core/features/routing"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -59,7 +58,7 @@ func (e *scriptEngine) close() {
 	}
 }
 
-func (e *scriptEngine) pickRoute(ctx routing.Context) (routing.Route, error) {
+func (e *scriptEngine) pickRoute(ctx *Context) (*Route, error) {
 	var outboundTag, ruleTag string
 	var routeErr error
 
@@ -80,5 +79,5 @@ func (e *scriptEngine) pickRoute(ctx routing.Context) (routing.Route, error) {
 		return nil, common.ErrNoClue
 	}
 
-	return &Route{Context: ctx, outboundTag: outboundTag, ruleTag: ruleTag}, nil
+	return &Route{Context: ctx, OutboundTag: outboundTag, RuleTag: ruleTag}, nil
 }

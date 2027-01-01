@@ -11,7 +11,6 @@ import (
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
-	"github.com/xtls/xray-core/transport"
 )
 
 const (
@@ -33,7 +32,7 @@ func (lw *lockedWriter) write(meta, payload []byte) error {
 
 type serverSession struct {
 	id     uint32
-	link   *transport.Link
+	link   *buf.Link
 	writer *lockedWriter
 	outSeq atomic.Uint32
 	// rcvNext 是「我方期望收到的下一个客户端 seq」,也就是要捎带回去的累积确认。

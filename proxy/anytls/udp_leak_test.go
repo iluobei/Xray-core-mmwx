@@ -20,25 +20,24 @@ import (
 	"github.com/sagernet/sing/common/uot"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
+	"github.com/xtls/xray-core/common/pipe"
 )
 
 // pipeDispatcher 每次 Dispatch 建一对真实 pipe,出站端包上 EndpointOverride 交给 idle 出站:
 // 只把上行读到出错为止,从不主动关下行。
 type pipeDispatcher struct {
 	mu        sync.Mutex
-	outbounds []*transport.Link
+	outbounds []*buf.Link
 }
 
 func (*pipeDispatcher) Type() interface{} { return nil }
 func (*pipeDispatcher) Start() error      { return nil }
 func (*pipeDispatcher) Close() error      { return nil }
-func (d *pipeDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d *pipeDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	upR, upW := pipe.New()
 	downR, downW := pipe.New()
 	sniffed := xnet.DomainAddress("sniffed.example")
-	ob := &transport.Link{
+	ob := &buf.Link{
 		Reader: &buf.EndpointOverrideReader{Reader: upR, Dest: sniffed, OriginalDest: dest.Address},
 		Writer: &buf.EndpointOverrideWriter{Writer: downW, Dest: sniffed, OriginalDest: dest.Address},
 	}
@@ -54,15 +53,15 @@ func (d *pipeDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*
 			}
 		}
 	}()
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
-func (d *pipeDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *transport.Link) error {
+func (d *pipeDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
 	return nil
 }
 
-func (d *pipeDispatcher) outbound(t *testing.T) *transport.Link {
+func (d *pipeDispatcher) outbound(t *testing.T) *buf.Link {
 	t.Helper()
-	var ob *transport.Link
+	var ob *buf.Link
 	waitFor(t, 2*time.Second, "dispatch", func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -88,7 +87,7 @@ func goroutinesIn(fn string) int {
 	return strings.Count(string(b), "proxy/anytls.(*session)."+fn+"(")
 }
 
-func writeDownlink(t *testing.T, ob *transport.Link, payload string) {
+func writeDownlink(t *testing.T, ob *buf.Link, payload string) {
 	t.Helper()
 	b := buf.New()
 	b.WriteString(payload)

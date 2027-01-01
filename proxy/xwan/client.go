@@ -2,17 +2,16 @@ package xwan
 
 import (
 	"context"
+	proxymanout "github.com/xtls/xray-core/app/proxyman/outbound"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/xwan"
@@ -21,8 +20,9 @@ import (
 
 // Client 是 xwan 出站。
 type Client struct {
+	parent        *proxymanout.Handler
 	server        *protocol.ServerSpec
-	policyManager policy.Manager
+	policyManager *policy.Instance
 }
 
 func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
@@ -37,19 +37,24 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		return nil, errors.New("failed to get server spec").Base(err)
 	}
 	return &Client{
+		parent:        proxymanout.FromContext(ctx),
 		server:        server,
-		policyManager: core.MustFromContext(ctx).GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: core.MustFromContext(ctx).Policy,
 	}, nil
 }
 
-func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+func (*Client) Name() string { return "xwan" }
+
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
+	return c.process(ctx, link, c.parent)
+}
+
+func (c *Client) process(ctx context.Context, link *buf.Link, dialer internet.Dialer) error {
+	ob := session.OutboundFromContext(ctx)
 	if !ob.Target.IsValid() {
 		return errors.New("target not specified")
 	}
 	ob.Name = protocolName
-	ob.CanSpliceCopy = 3
 	target := ob.Target
 
 	conn, err := dialer.Dial(xwan.ContextWithTarget(ctx, target), c.server.Destination)
@@ -114,10 +119,4 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 		return errors.New("connection ends").Base(err)
 	}
 	return nil
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config any) (any, error) {
-		return NewClient(ctx, config.(*ClientConfig))
-	}))
 }

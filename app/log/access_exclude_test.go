@@ -22,9 +22,11 @@ func TestAccessLogExcludesInboundTags(t *testing.T) {
 	mockHandler.EXPECT().Handle(gomock.Any()).AnyTimes().DoAndReturn(func(msg clog.Message) {
 		logged = append(logged, msg.String())
 	})
-	log.RegisterHandlerCreator(log.LogType_Console, func(lt log.LogType, options log.HandlerCreatorOptions) (clog.Handler, error) {
+	old := log.HandlerCreators[log.LogType_Console]
+	defer func() { log.HandlerCreators[log.LogType_Console] = old }()
+	log.HandlerCreators[log.LogType_Console] = func(lt log.LogType, options log.HandlerCreatorOptions) (clog.Handler, error) {
 		return mockHandler, nil
-	})
+	}
 
 	logger, err := log.New(context.Background(), &log.Config{
 		ErrorLogType:             log.LogType_None,

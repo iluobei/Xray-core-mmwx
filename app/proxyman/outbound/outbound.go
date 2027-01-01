@@ -6,11 +6,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
 )
 
 // Manager is to manage all outbound handlers.
@@ -31,12 +30,7 @@ func New(ctx context.Context, config *proxyman.OutboundConfig) (*Manager, error)
 	return m, nil
 }
 
-// Type implements common.HasType.
-func (m *Manager) Type() interface{} {
-	return outbound.ManagerType()
-}
-
-// Start implements core.Feature
+// Start implements common.Runnable
 func (m *Manager) Start() error {
 	m.access.Lock()
 	defer m.access.Unlock()
@@ -58,7 +52,7 @@ func (m *Manager) Start() error {
 	return nil
 }
 
-// Close implements core.Feature
+// Close implements common.Closable.
 func (m *Manager) Close() error {
 	m.access.Lock()
 	defer m.access.Unlock()
@@ -77,7 +71,6 @@ func (m *Manager) Close() error {
 	return errors.Combine(errs...)
 }
 
-// GetDefaultHandler implements outbound.Manager.
 func (m *Manager) GetDefaultHandler() outbound.Handler {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -88,7 +81,6 @@ func (m *Manager) GetDefaultHandler() outbound.Handler {
 	return m.defaultHandler
 }
 
-// GetHandler implements outbound.Manager.
 func (m *Manager) GetHandler(tag string) outbound.Handler {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -98,64 +90,64 @@ func (m *Manager) GetHandler(tag string) outbound.Handler {
 	return nil
 }
 
-// AddHandler implements outbound.Manager.
 func (m *Manager) AddHandler(ctx context.Context, handler outbound.Handler) error {
 	m.access.Lock()
 	defer m.access.Unlock()
 
-	// Select reads the cache without access on hits. Invalidate its
-	// contents in place so concurrent readers never race a pointer swap.
+	tag := handler.Tag()
+	if tag != "" && m.taggedHandler[tag] != nil {
+		return errors.New("existing tag found: " + tag)
+	}
+	if m.running {
+		if err := handler.Start(); err != nil {
+			return err
+		}
+	}
 	m.tagsCache.Clear()
-
 	if m.defaultHandler == nil {
 		m.defaultHandler = handler
 	}
-
-	tag := handler.Tag()
-	if len(tag) > 0 {
-		if _, found := m.taggedHandler[tag]; found {
-			return errors.New("existing tag found: " + tag)
-		}
+	if tag != "" {
 		m.taggedHandler[tag] = handler
 	} else {
 		m.untaggedHandlers = append(m.untaggedHandlers, handler)
 	}
 
-	if m.running {
-		return handler.Start()
-	}
-
 	return nil
 }
 
-// RemoveHandler implements outbound.Manager.
 func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
 	if tag == "" {
 		return common.ErrNoClue
 	}
 	m.access.Lock()
-	defer m.access.Unlock()
-
-	m.tagsCache.Clear()
-
-	// 移除时必须 Close:只从 map 里删掉,handler 持有的资源不会释放。
-	// WireGuard 出站自带 gvisor 协议栈 + UDP bind —— 不 Close 的话面板上把出站删了、
-	// xray 也重载了,端口却仍被占用,只有整个进程重启才放开(用户实报)。
-	// 入站 manager 一直是 Close 的(app/proxyman/inbound/inbound.go:82),这边漏了。
-	if h, ok := m.taggedHandler[tag]; ok && h != nil {
-		if err := common.Close(h); err != nil {
-			errors.LogInfoInner(ctx, err, "failed to close outbound handler ", tag)
-		}
+	handler := m.taggedHandler[tag]
+	m.removeHandler(tag)
+	m.access.Unlock()
+	if handler != nil {
+		return handler.Close()
 	}
+	return nil
+}
+
+// RemoveHandlerIfCurrent removes a dynamic outbound only if its tag still belongs to it.
+func (m *Manager) RemoveHandlerIfCurrent(handler outbound.Handler) {
+	tag := handler.Tag()
+	m.access.Lock()
+	defer m.access.Unlock()
+	if m.taggedHandler[tag] == handler {
+		m.removeHandler(tag)
+	}
+}
+
+func (m *Manager) removeHandler(tag string) {
+	m.tagsCache.Clear()
 	delete(m.taggedHandler, tag)
 	if m.defaultHandler != nil && m.defaultHandler.Tag() == tag {
 		m.defaultHandler = nil
 	}
-
-	return nil
 }
 
-// ListHandlers implements outbound.Manager.
 func (m *Manager) ListHandlers(ctx context.Context) []outbound.Handler {
 	m.access.RLock()
 	defer m.access.RUnlock()
@@ -170,15 +162,15 @@ func (m *Manager) ListHandlers(ctx context.Context) []outbound.Handler {
 	return response
 }
 
-// Select implements outbound.HandlerSelector.
+// Select implements outbound.Manager.
 func (m *Manager) Select(selectors []string) []string {
 	key := strings.Join(selectors, ",")
+	m.access.RLock()
+	defer m.access.RUnlock()
+
 	if cache, ok := m.tagsCache.Load(key); ok {
 		return cache.([]string)
 	}
-
-	m.access.RLock()
-	defer m.access.RUnlock()
 
 	tags := make([]string, 0, len(selectors))
 
@@ -195,13 +187,4 @@ func (m *Manager) Select(selectors []string) []string {
 	m.tagsCache.Store(key, tags)
 
 	return tags
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*proxyman.OutboundConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return New(ctx, config.(*proxyman.OutboundConfig))
-	}))
-	common.Must(common.RegisterConfig((*core.OutboundHandlerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewHandler(ctx, config.(*core.OutboundHandlerConfig))
-	}))
 }

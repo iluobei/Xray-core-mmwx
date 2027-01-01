@@ -13,16 +13,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -34,7 +33,7 @@ type Server struct {
 	userMu sync.RWMutex
 	users  []*protocol.MemoryUser
 
-	policyManager policy.Manager
+	policyManager *policy.Instance
 
 	// replay 记认证通过的握手 nonce(TCP 首段 / UDP 开会话包),拒绝原样重放。
 	replay *replayFilter
@@ -64,7 +63,7 @@ func (s *Server) underlayIdleTimeout(level uint32) time.Duration {
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	v := core.MustFromContext(ctx)
 	s := &Server{
-		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager: v.Policy,
 		replay:        newReplayFilter(5 * time.Minute),
 	}
 	for _, u := range config.Users {
@@ -370,7 +369,7 @@ func (s *Server) handleOpen(ctx context.Context, base *session.Inbound, user *pr
 	ib.CanSpliceCopy = 3
 	sctx, cancel := context.WithCancel(session.ContextWithInbound(ctx, &ib))
 
-	var link *transport.Link
+	var link *buf.Link
 	if cmd == socks5CmdUDPAssociate {
 		link = newUDPAssociateLink(sctx, dispatcher)
 	} else {
@@ -422,10 +421,4 @@ func rejectSocks5Command(writer *lockedWriter, sessionID, clientSeq uint32) {
 		payloadLen:   uint16(len(socks5ReplyCommandNotSupported)),
 	}.encode(), socks5ReplyCommandNotSupported)
 	_ = writer.write(sessionMeta{protocolType: protoCloseSessionRequest, sessionID: sessionID, seq: 2}.encode(), nil)
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
 }

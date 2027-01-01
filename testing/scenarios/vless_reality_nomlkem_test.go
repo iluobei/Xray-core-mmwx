@@ -22,8 +22,8 @@ import (
 	"github.com/xtls/xray-core/proxy/vless/outbound"
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	"github.com/xtls/xray-core/transport/internet"
+	transtcp "github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/reality"
-	transtcp "github.com/xtls/xray-core/transport/internet/tcp"
 )
 
 // mmwx:third_party/reality 的补丁(MMWX_PATCH.md)要让不带 X25519MLKEM768 的 Client Hello 也能通过 REALITY 认证 ——
@@ -58,7 +58,7 @@ func TestVlessRealityVisionClientWithoutMLKEM(t *testing.T) {
 						PortList: &net.PortList{Range: []*net.PortRange{net.SinglePortRange(serverPort)}},
 						Listen:   net.NewIPOrDomain(net.LocalHostIP),
 						StreamSettings: &internet.StreamConfig{
-							ProtocolName: "tcp",
+							ProtocolName: "raw",
 							SecurityType: serial.GetMessageType(&reality.Config{}),
 							SecuritySettings: []*serial.TypedMessage{
 								serial.ToTypedMessage(&reality.Config{
@@ -87,7 +87,7 @@ func TestVlessRealityVisionClientWithoutMLKEM(t *testing.T) {
 			Outbound: []*core.OutboundHandlerConfig{
 				{
 					ProxySettings: serial.ToTypedMessage(&freedom.Config{
-						FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+						Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 					}),
 				},
 			},
@@ -129,10 +129,10 @@ func TestVlessRealityVisionClientWithoutMLKEM(t *testing.T) {
 					}),
 					SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{
 						StreamSettings: &internet.StreamConfig{
-							ProtocolName: "tcp",
+							ProtocolName: "raw",
 							TransportSettings: []*internet.TransportConfig{
 								{
-									ProtocolName: "tcp",
+									ProtocolName: "raw",
 									Settings:     serial.ToTypedMessage(&transtcp.Config{}),
 								},
 							},

@@ -8,8 +8,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xtls/xray-core/app/stats"
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -34,6 +35,16 @@ type TimeoutWrapperReader struct {
 	mb   MultiBuffer
 	err  error
 	done chan struct{}
+}
+
+// Interrupt implements common.Interruptible.
+func (r *TimeoutWrapperReader) Interrupt() {
+	common.Interrupt(r.Reader)
+}
+
+// Close implements io.Closer.
+func (r *TimeoutWrapperReader) Close() error {
+	return common.Close(r.Reader)
 }
 
 func (r *TimeoutWrapperReader) ReadMultiBuffer() (MultiBuffer, error) {
@@ -72,7 +83,7 @@ func (r *TimeoutWrapperReader) ReadMultiBufferTimeout(duration time.Duration) (M
 		}
 		return r.mb, r.err
 	case <-timeout.C:
-		return nil, nil
+		return nil, ErrReadTimeout
 	}
 }
 

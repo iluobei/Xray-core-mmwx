@@ -8,24 +8,24 @@ import (
 
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/uot"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
 )
 
 // destRecordingDispatcher 记下 Dispatch 用的目标(路由按它走)。
 type destRecordingDispatcher struct {
-	link  *transport.Link
+	link  *buf.Link
 	dests chan net.Destination
 }
 
 func (destRecordingDispatcher) Type() interface{} { return nil }
 func (destRecordingDispatcher) Start() error      { return nil }
 func (destRecordingDispatcher) Close() error      { return nil }
-func (d destRecordingDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d destRecordingDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	d.dests <- dest
 	return d.link, nil
 }
-func (d destRecordingDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d destRecordingDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	return nil
 }
 
@@ -45,7 +45,7 @@ func TestUDPPlaceholderRequestDestDispatchesFirstPacket(t *testing.T) {
 		t.Run(tc.reqDest, func(t *testing.T) {
 			capCh := make(chan captured, 8)
 			disp := destRecordingDispatcher{
-				link:  &transport.Link{Reader: eofReader{}, Writer: &captureWriter{ch: capCh}},
+				link:  &buf.Link{Reader: eofReader{}, Writer: &captureWriter{ch: capCh}},
 				dests: make(chan net.Destination, 2),
 			}
 			s := &session{dispatcher: disp, streams: make(map[uint32]*stream)}

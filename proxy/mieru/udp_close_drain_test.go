@@ -8,10 +8,8 @@ import (
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // downlinkDispatcher 拨号后把落地方向的写端交给测试,测试自己写响应、自己关。
@@ -20,20 +18,20 @@ type downlinkDispatcher struct {
 	down *pipe.Writer
 }
 
-func (d *downlinkDispatcher) Type() interface{} { return routing.DispatcherType() }
+func (d *downlinkDispatcher) Type() interface{} { return nil }
 func (d *downlinkDispatcher) Start() error      { return nil }
 func (d *downlinkDispatcher) Close() error      { return nil }
-func (d *downlinkDispatcher) DispatchLink(context.Context, net.Destination, *transport.Link) error {
+func (d *downlinkDispatcher) DispatchLink(context.Context, net.Destination, *buf.Link) error {
 	return nil
 }
 
-func (d *downlinkDispatcher) Dispatch(context.Context, net.Destination) (*transport.Link, error) {
+func (d *downlinkDispatcher) Dispatch(context.Context, net.Destination) (*buf.Link, error) {
 	_, upW := pipe.New(pipe.WithoutSizeLimit())
 	downR, downW := pipe.New(pipe.WithoutSizeLimit())
 	d.mu.Lock()
 	d.down = downW
 	d.mu.Unlock()
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
 
 // 落地发完数据就关了(Connection: close),但发出的段客户端还没确认(路上丢了要重传):

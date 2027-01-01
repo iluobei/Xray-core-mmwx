@@ -9,11 +9,10 @@ import (
 
 	"github.com/apernet/quic-go"
 	quic_congestion "github.com/apernet/quic-go/congestion"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
-	"github.com/xtls/xray-core/core"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
@@ -97,14 +96,7 @@ func (c *client) dial(ctx context.Context) (*engine.Client, error) {
 }
 
 func (c *client) listen(ctx context.Context) (net.PacketConn, net.Addr, error) {
-	if c.settings.FinalMask != nil {
-		conn, err := c.settings.FinalMask.DialUDP(ctx, c.dest)
-		if err != nil {
-			return nil, nil, err
-		}
-		return conn.(*net.PacketConnWrapper).PacketConn, conn.RemoteAddr(), nil
-	}
-	conn, err := internet.DialSystem(ctx, c.dest, c.settings.SocketSettings)
+	conn, err := c.settings.FinalMask.DialUDP(ctx, c.dest)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -191,8 +183,4 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		return &PacketConn{PacketConn: conn, local: session.QUIC().LocalAddr(), remote: session.QUIC().RemoteAddr()}, nil
 	}
 	return session.Dial(ctx, target.NetAddr())
-}
-
-func init() {
-	common.Must(internet.RegisterTransportDialer(protocolName, Dial))
 }

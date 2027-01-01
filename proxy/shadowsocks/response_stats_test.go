@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	ss "github.com/xtls/xray-core/proxy/shadowsocks"
 	"github.com/xtls/xray-core/transport/internet/stat"
+	"sync/atomic"
 )
 
 func TestTCPResponseCountsBufferedFirstFlight(t *testing.T) {
@@ -42,9 +42,9 @@ func TestTCPResponseCountsBufferedFirstFlight(t *testing.T) {
 	defer conn.Close()
 	peer.SetDeadline(deadline)
 	conn.SetDeadline(deadline)
-	clientRead, clientWrite := new(stats.Counter), new(stats.Counter)
+	clientRead, clientWrite := new(testCounter), new(testCounter)
 	client := &stat.CounterConnection{Connection: peer, ReadCounter: clientRead, WriteCounter: clientWrite}
-	up, down := new(stats.Counter), new(stats.Counter)
+	up, down := new(testCounter), new(testCounter)
 	meter := &stat.CounterConnection{Connection: conn, ReadCounter: up, WriteCounter: down}
 	body := bytes.Repeat([]byte{42}, 1024)
 	writer, err := ss.WriteTCPRequest(request, client)
@@ -54,7 +54,7 @@ func TestTCPResponseCountsBufferedFirstFlight(t *testing.T) {
 	if err = writer.WriteMultiBuffer(buf.MergeBytes(nil, body)); err != nil {
 		t.Fatal(err)
 	}
-	reqLen := clientWrite.Value()
+	reqLen := clientWrite.Load()
 	v := new(ss.Validator)
 	v.Add(user)
 	req, reader, err := ss.ReadTCPSession(v, &buf.BufferedReader{Reader: buf.NewReader(meter)})
@@ -65,7 +65,7 @@ func TestTCPResponseCountsBufferedFirstFlight(t *testing.T) {
 	if _, err = io.ReadFull(&buf.BufferedReader{Reader: reader}, got); err != nil || !bytes.Equal(got, body) {
 		t.Fatal("request payload mismatch")
 	}
-	if up.Value() != reqLen {
+	if up.Load() != reqLen {
 		t.Fatal("request accounting mismatch")
 	}
 	// The server batches the salt and the first response, then unbuffers.
@@ -88,10 +88,10 @@ func TestTCPResponseCountsBufferedFirstFlight(t *testing.T) {
 	if _, err = io.ReadFull(result, got); err != nil || !bytes.Equal(got, body) {
 		t.Fatal("first response payload mismatch")
 	}
-	first := clientRead.Value()
-	t.Logf("1024 B each, wire=%d/%d counters=%d/%d", reqLen, first, up.Value(), down.Value())
-	if first != down.Value() {
-		t.Errorf("first flight: got %d, want %d", down.Value(), first)
+	first := clientRead.Load()
+	t.Logf("1024 B each, wire=%d/%d counters=%d/%d", reqLen, first, up.Load(), down.Load())
+	if first != down.Load() {
+		t.Errorf("first flight: got %d, want %d", down.Load(), first)
 	}
 	// The ordinary multi-buffer path must still add each byte exactly once.
 	more := bytes.Repeat([]byte{78}, buf.Size*2+13)
@@ -102,9 +102,14 @@ func TestTCPResponseCountsBufferedFirstFlight(t *testing.T) {
 	if _, err = io.ReadFull(result, got); err != nil || !bytes.Equal(got, more) {
 		t.Fatal("remaining response payload mismatch")
 	}
-	wireTotal := clientRead.Value()
-	t.Logf("after multi-buffer write: wire=%d counter=%d", wireTotal, down.Value())
-	if wireTotal != down.Value() {
-		t.Errorf("all response bytes: got %d, want %d", down.Value(), wireTotal)
+	wireTotal := clientRead.Load()
+	t.Logf("after multi-buffer write: wire=%d counter=%d", wireTotal, down.Load())
+	if wireTotal != down.Load() {
+		t.Errorf("all response bytes: got %d, want %d", down.Load(), wireTotal)
 	}
 }
+
+type testCounter struct{ atomic.Int64 }
+
+func (c *testCounter) Value() int64      { return c.Load() }
+func (c *testCounter) Set(v int64) int64 { return c.Swap(v) }

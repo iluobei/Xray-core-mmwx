@@ -7,26 +7,25 @@ import (
 	"time"
 
 	M "github.com/sagernet/sing/common/metadata"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	xsession "github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 )
 
 // onlineDispatcher 忠实复刻 app/dispatcher/default.go 的 online-IP 追踪:Dispatch 时按 ctx 里的
 // inbound Source 做 AddIP,并 context.AfterFunc(ctx, RemoveIP)。用真实 stats.OnlineMap,
 // 从而真机同款地验证「流关闭 → 在线 IP 清零」。
 type onlineDispatcher struct {
-	link *transport.Link
-	om   *stats.OnlineMap
+	link *buf.Link
+	om   stats.OnlineMap
 }
 
 func (*onlineDispatcher) Type() interface{} { return nil }
 func (*onlineDispatcher) Start() error      { return nil }
 func (*onlineDispatcher) Close() error      { return nil }
-func (d *onlineDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *onlineDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	if inb := xsession.InboundFromContext(ctx); inb != nil {
 		userIP := inb.Source.Address.String()
 		d.om.AddIP(userIP)
@@ -34,7 +33,7 @@ func (d *onlineDispatcher) Dispatch(ctx context.Context, dest net.Destination) (
 	}
 	return d.link, nil
 }
-func (d *onlineDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d *onlineDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	return nil
 }
 
@@ -43,7 +42,7 @@ func (d *onlineDispatcher) DispatchLink(ctx context.Context, dest net.Destinatio
 func TestOnlineMapClearsOnStreamClose(t *testing.T) {
 	om := stats.NewOnlineMap()
 	disp := &onlineDispatcher{
-		link: &transport.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}},
+		link: &buf.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}},
 		om:   om,
 	}
 	s := newTestServerSession(disp)
@@ -77,18 +76,18 @@ func TestOnlineMapClearsOnStreamClose(t *testing.T) {
 // capturingDispatcher 记录每次 Dispatch 收到的 ctx —— dispatcher 正是对这个 ctx 注册 online-IP 的
 // RemoveIP(context.AfterFunc)。ctx 被取消 = RemoveIP 会触发。
 type capturingDispatcher struct {
-	link *transport.Link
+	link *buf.Link
 	ctx  context.Context
 }
 
 func (*capturingDispatcher) Type() interface{} { return nil }
 func (*capturingDispatcher) Start() error      { return nil }
 func (*capturingDispatcher) Close() error      { return nil }
-func (d *capturingDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *capturingDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	d.ctx = ctx
 	return d.link, nil
 }
-func (d *capturingDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d *capturingDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	return nil
 }
 
@@ -136,7 +135,7 @@ func synBody(t *testing.T, dest string) (*buf.BufferedReader, int) {
 // (客户端连接池可能长期保活)关闭才清,表现为「断连后面板仍记录连接」。
 // 这里验证:handleNewStream 分发后 ctx 处于活动态;调 finishStream 关流后该 ctx 被取消。
 func TestStreamCtxCancelledOnFinishStream(t *testing.T) {
-	disp := &capturingDispatcher{link: &transport.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}}}
+	disp := &capturingDispatcher{link: &buf.Link{Reader: &blockingReader{done: make(chan struct{})}, Writer: nopWriter{}}}
 	s := newTestServerSession(disp)
 
 	st := &stream{sid: 1}
@@ -169,7 +168,7 @@ func TestStreamCtxCancelledOnFinishStream(t *testing.T) {
 // 验证另一条关闭路径:下行泵结束(目标侧关闭 → pumpDownlink 退出)也取消该流 dispatch ctx。
 // 用 eofReader(udp_test.go 内,同包)让 pumpDownlink 立刻因 EOF 退出、走 defer。
 func TestStreamCtxCancelledWhenDownlinkEnds(t *testing.T) {
-	disp := &capturingDispatcher{link: &transport.Link{Reader: eofReader{}, Writer: nopWriter{}}}
+	disp := &capturingDispatcher{link: &buf.Link{Reader: eofReader{}, Writer: nopWriter{}}}
 	s := newTestServerSession(disp)
 	st := &stream{sid: 7}
 	s.streams[7] = st

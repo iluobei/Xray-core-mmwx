@@ -3,19 +3,33 @@ package splithttp
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
 	"strings"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/crypto"
+	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/common/uuid"
-	"github.com/xtls/xray-core/transport/internet"
+	"google.golang.org/protobuf/proto"
 )
+
+func (c *Config) parseH2Params() (*http.HTTP2Config, error) {
+	if len(c.H2Params) == 0 {
+		return nil, nil
+	}
+
+	config := new(http.HTTP2Config)
+	if err := json.Unmarshal(c.H2Params, config); err != nil {
+		return nil, errors.New("failed to parse HTTP2Config").Base(err)
+	}
+
+	return config, nil
+}
 
 func (c *Config) GetNormalizedPath() string {
 	pathAndQuery := strings.SplitN(c.Path, "?", 2)
@@ -51,6 +65,21 @@ func (c *Config) GetNormalizedQuery() string {
 	*/
 
 	return query
+}
+
+// withUserAgent returns c with a special User-Agent, unless there is one already.
+func (c *Config) withUserAgent(userAgent string) *Config {
+	for k := range c.Headers {
+		if strings.EqualFold(k, "User-Agent") {
+			return c
+		}
+	}
+	c = proto.Clone(c).(*Config)
+	if c.Headers == nil {
+		c.Headers = make(map[string]string)
+	}
+	c.Headers["User-Agent"] = userAgent
+	return c
 }
 
 func (c *Config) GetRequestHeader() http.Header {
@@ -480,12 +509,6 @@ func (m *XmuxConfig) GetNormalizedHMaxReusableSecs() *RangeConfig {
 	}
 
 	return m.HMaxReusableSecs
-}
-
-func init() {
-	common.Must(internet.RegisterProtocolConfigCreator(protocolName, func() interface{} {
-		return new(Config)
-	}))
 }
 
 func (c *RangeConfig) rand() int32 {

@@ -91,7 +91,7 @@ func checkNaiveStream(s *StreamConfig) error {
 		return errors.New(`NAIVE: TLS is required, set streamSettings.security to "tls" with a certificate`)
 	}
 	if s.Network != nil {
-		if network, err := s.Network.Build(); err != nil || network != "tcp" {
+		if network, err := s.Network.Build(); err != nil || network != "raw" {
 			return errors.New(`NAIVE: streamSettings.network must be "raw" (tcp), not `, string(*s.Network))
 		}
 	}

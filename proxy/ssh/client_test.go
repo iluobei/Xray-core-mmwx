@@ -13,13 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/pipe"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -41,7 +40,7 @@ func (d *countingDialer) Dial(ctx context.Context, dest xnet.Destination) (stat.
 	d.mu.Unlock()
 	return c, nil
 }
-func (*countingDialer) DestIpAddress() net.IP                                  { return nil }
+func (*countingDialer) DestIpAddress() net.IP                                 { return nil }
 func (*countingDialer) SetOutboundGateway(context.Context, *session.Outbound) {}
 
 // killAll 断掉已经拨出去的 TCP 连接(模拟 SSH 连接掉线)。
@@ -60,7 +59,7 @@ func sshOutbound(t *testing.T, ts *testServer, cfg *ClientConfig) *Client {
 	p, _ := xnet.PortFromString(port)
 	cfg.Address = xnet.NewIPOrDomain(xnet.ParseAddress(host))
 	cfg.Port = uint32(p)
-	c, err := newClient(policy.DefaultManager{}, cfg)
+	c, err := newClient(new(policy.Instance), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +73,9 @@ func roundTrip(c *Client, dialer *countingDialer, network xnet.Network, target, 
 	downR, downW := pipe.New(pipe.WithoutSizeLimit())
 	dest, _ := xnet.ParseDestination("tcp:" + target)
 	dest.Network = network
-	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: dest}})
+	ctx := session.ContextWithOutbound(context.Background(), &session.Outbound{Target: dest})
 	errCh := make(chan error, 1)
-	go func() { errCh <- c.Process(ctx, &transport.Link{Reader: upR, Writer: downW}, dialer) }()
+	go func() { errCh <- c.process(ctx, &buf.Link{Reader: upR, Writer: downW}, dialer) }()
 
 	b := buf.New()
 	b.WriteString(msg)
@@ -176,7 +175,7 @@ func TestOutboundPrivateKeyWithPassphrase(t *testing.T) {
 	if got, err := roundTrip(c, &countingDialer{}, xnet.Network_TCP, "1.2.3.4:443", "key"); err != nil || got != "key" {
 		t.Fatalf("私钥认证应能连:%q %v", got, err)
 	}
-	if _, err := newClient(policy.DefaultManager{}, &ClientConfig{
+	if _, err := newClient(new(policy.Instance), &ClientConfig{
 		Address: xnet.NewIPOrDomain(xnet.LocalHostIP), User: "bob", PrivateKey: keyPEM, PrivateKeyPassphrase: "wrong",
 	}); err == nil {
 		t.Fatal("私钥口令错误应在建出站时就报错")
@@ -215,18 +214,18 @@ func TestOutboundUDPRejectedAndConfigErrors(t *testing.T) {
 	}
 	addr := xnet.NewIPOrDomain(xnet.LocalHostIP)
 	for name, cfg := range map[string]*ClientConfig{
-		"无地址":     {Password: "x"},
-		"无凭据":     {Address: addr},
-		"坏主机公钥":   {Address: addr, Password: "x", HostKey: []string{"ssh-ed25519 not-base64"}},
-		"坏版本串":    {Address: addr, Password: "x", ClientVersion: "OpenSSH_9"},
-		"端口越界":    {Address: addr, Password: "x", Port: 70000},
+		"无地址":    {Password: "x"},
+		"无凭据":    {Address: addr},
+		"坏主机公钥":  {Address: addr, Password: "x", HostKey: []string{"ssh-ed25519 not-base64"}},
+		"坏版本串":   {Address: addr, Password: "x", ClientVersion: "OpenSSH_9"},
+		"端口越界":   {Address: addr, Password: "x", Port: 70000},
 		"私钥不是私钥": {Address: addr, PrivateKey: "hello"},
 	} {
-		if _, err := newClient(policy.DefaultManager{}, cfg); err == nil {
+		if _, err := newClient(new(policy.Instance), cfg); err == nil {
 			t.Errorf("%s:应报错", name)
 		}
 	}
-	c2, err := newClient(policy.DefaultManager{}, &ClientConfig{Address: addr, Password: "x"})
+	c2, err := newClient(new(policy.Instance), &ClientConfig{Address: addr, Password: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}

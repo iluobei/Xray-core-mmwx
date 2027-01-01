@@ -10,10 +10,9 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
 )
 
-func CopyPacketConn(ctx context.Context, inboundConn net.Conn, link *transport.Link, destination net.Destination, serverConn net.PacketConn) error {
+func CopyPacketConn(ctx context.Context, inboundConn net.Conn, link *buf.Link, destination net.Destination, serverConn net.PacketConn) error {
 	conn := &PacketConnWrapper{
 		Reader: link.Reader,
 		Writer: link.Writer,

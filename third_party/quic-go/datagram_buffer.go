@@ -39,9 +39,9 @@ func releaseDatagram(b []byte) {
 // ReceiveDatagram. Read the input queue first, so a packet moving between
 // queues may be counted twice. Never hold both locks at once.
 func (c *Conn) DatagramReceiveBacklog() int {
-	c.receivedPacketMx.Lock()
-	n := c.receivedPackets.Len()
-	c.receivedPacketMx.Unlock()
+	c.receivedPackets.mx.Lock()
+	n := c.receivedPackets.main.Len()+c.receivedPackets.side.Len()
+	c.receivedPackets.mx.Unlock()
 	if q := c.datagramQueue; q != nil {
 		q.rcvMx.Lock()
 		n += q.rcvQueue.Len()

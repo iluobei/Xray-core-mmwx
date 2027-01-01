@@ -8,12 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // 对齐上游 mieru v3.36 ~ v3.40.0 期间服务端行为的回归测试。协议线格式这段时间没有变化
@@ -174,17 +173,17 @@ func TestARQRetransmitLoopWakesAfterIdle(t *testing.T) {
 // 服务端在把开会话应答排进发送队列之前,应用层已经读到请求并写回了数据。
 type instantDispatcher struct{}
 
-func (instantDispatcher) Type() interface{} { return routing.DispatcherType() }
+func (instantDispatcher) Type() interface{} { return nil }
 func (instantDispatcher) Start() error      { return nil }
 func (instantDispatcher) Close() error      { return nil }
-func (instantDispatcher) DispatchLink(context.Context, net.Destination, *transport.Link) error {
+func (instantDispatcher) DispatchLink(context.Context, net.Destination, *buf.Link) error {
 	return nil
 }
-func (instantDispatcher) Dispatch(context.Context, net.Destination) (*transport.Link, error) {
+func (instantDispatcher) Dispatch(context.Context, net.Destination) (*buf.Link, error) {
 	_, upW := pipe.New(pipe.WithoutSizeLimit())
 	downR, downW := pipe.New(pipe.WithoutSizeLimit())
 	_ = downW.WriteMultiBuffer(bytesToMultiBuffer([]byte("answer already waiting")))
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
 
 // UDP 上官方客户端(v3.39 及更早)在收到开会话应答之前不确认任何数据:应答要是排在数据后面,
@@ -247,7 +246,7 @@ func TestUDPOpenResponseAlwaysPrecedesData(t *testing.T) {
 func TestMieruReclaimsIdleUnderlay(t *testing.T) {
 	const idle = 150 * time.Millisecond
 	srv := &Server{
-		policyManager: policy.DefaultManager{},
+		policyManager: new(policy.Instance),
 		underlayIdle:  idle,
 		users:         []*protocol.MemoryUser{mieruUser(t, "alice@x", "alice", "secret123")},
 	}
@@ -296,7 +295,7 @@ func TestMieruReclaimsIdleUnderlay(t *testing.T) {
 // 空载荷的 socks5 UDP 包(上游 v3.40.0 起客户端会发):xray 内部管道带不了零长度数据报,这个包只能丢,
 // 但不能把关联弄坏 —— 紧跟其后的正常包必须照常往返。
 func TestMieruUDPAssociateToleratesEmptyPayload(t *testing.T) {
-	srv := &Server{policyManager: policy.DefaultManager{}, users: []*protocol.MemoryUser{mieruUser(t, "alice@x", "alice", "secret123")}}
+	srv := &Server{policyManager: new(policy.Instance), users: []*protocol.MemoryUser{mieruUser(t, "alice@x", "alice", "secret123")}}
 	addr, stop := startMieruServer(t, srv)
 	defer stop()
 

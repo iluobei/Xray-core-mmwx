@@ -7,16 +7,13 @@ import (
 	"net/netip"
 
 	appdns "github.com/xtls/xray-core/app/dns"
+	"github.com/xtls/xray-core/app/dns/localdns"
+	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/errors"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	feature_dns "github.com/xtls/xray-core/features/dns"
-	"github.com/xtls/xray-core/features/dns/localdns"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
-	routingsession "github.com/xtls/xray-core/features/routing/session"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy/dns"
 )
 
@@ -41,7 +38,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 		return errors.New("invalid source address ", source).Base(err)
 	}
 
-	instance := core.MustFromContext(ctx)
+	instance := runtime.FromContext(ctx)
 
 	// Any resolution path that could still reach the system resolver has to be
 	// refused, because pointing the system resolver at the TUN would close a
@@ -50,7 +47,7 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 	// to one; and a name server pointed at "localhost" is one even when
 	// independent upstreams are configured alongside it, because name servers
 	// are selected per domain.
-	switch dnsFeature := instance.GetFeature(feature_dns.ClientType()).(type) {
+	switch dnsFeature := instance.DNS.(type) {
 	case *localdns.Client:
 		return errors.New("DNS feature is the system resolver, takeover would loop")
 	case *appdns.DNS:
@@ -59,8 +56,8 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 		}
 	}
 
-	router, ok := instance.GetFeature(routing.RouterType()).(routing.Router)
-	if !ok {
+	r := instance.Router
+	if r == nil {
 		return errors.New("router feature unavailable")
 	}
 
@@ -71,26 +68,26 @@ var verifyDNSRouting = func(ctx context.Context, inboundTag, source, address str
 		Tag:    inboundTag,
 		Source: xnet.UDPDestination(xnet.IPAddress(src.AsSlice()), probeSourcePort),
 	})
-	queryCtx = session.ContextWithOutbounds(queryCtx, []*session.Outbound{{
+	queryCtx = session.ContextWithOutbound(queryCtx, &session.Outbound{
 		Target: xnet.UDPDestination(xnet.IPAddress(ip.AsSlice()), 53),
-	}})
+	})
 
-	route, err := router.PickRoute(routingsession.AsRoutingContext(queryCtx))
+	route, err := r.PickRoute(router.ContextFromSession(queryCtx))
 	if err != nil {
 		return errors.New("no route for ", address, ":53").Base(err)
 	}
 
-	manager, ok := instance.GetFeature(outbound.ManagerType()).(outbound.Manager)
-	if !ok {
+	manager := instance.Outbound
+	if manager == nil {
 		return errors.New("outbound manager unavailable")
 	}
 
-	handler := manager.GetHandler(route.GetOutboundTag())
+	handler := manager.GetHandler(route.OutboundTag)
 	if handler == nil {
-		return errors.New("outbound ", route.GetOutboundTag(), " does not exist")
+		return errors.New("outbound ", route.OutboundTag, " does not exist")
 	}
 	if settings := handler.ProxySettings(); settings == nil || settings.Type != serial.GetMessageType(&dns.Config{}) {
-		return errors.New("outbound ", route.GetOutboundTag(), " does not handle DNS")
+		return errors.New("outbound ", route.OutboundTag, " does not handle DNS")
 	}
 	return nil
 }

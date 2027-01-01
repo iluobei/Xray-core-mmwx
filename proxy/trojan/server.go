@@ -7,8 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/fastdial"
 	"github.com/xtls/xray-core/common/log"
@@ -19,35 +22,27 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"github.com/xtls/xray-core/transport/internet/udp"
 )
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
-}
 
 // Server is an inbound connection handler that handles messages in trojan protocol.
 type Server struct {
+	sharedSession  func(context.Context, stat.Connection, *buf.Buffer, routing.Dispatcher, string) (bool, error)
 	sharedTCPMatch protocol.SharedTCPMatch
 	sharedHTTP     func(net.Conn, []byte)
 	replayedPrefix bool
-	policyManager  policy.Manager
+	policyManager  *policy.Instance
 	validator      *Validator
 	fallbacks      map[string]map[string]map[string]*Fallback // or nil
-	cone           bool
 }
 
 // NewServer creates a new trojan inbound handler.
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
-	validator := new(Validator)
+	instance := runtime.MustFromContext(ctx)
+	validator := NewValidator(ctx)
 	for _, user := range config.Users {
 		u, err := user.ToMemoryUser()
 		if err != nil {
@@ -59,12 +54,10 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		}
 	}
 
-	v := core.MustFromContext(ctx)
 	server := &Server{
 		replayedPrefix: config.ReplayedPrefix,
-		policyManager:  v.GetFeature(policy.ManagerType()).(policy.Manager),
+		policyManager:  instance.Policy,
 		validator:      validator,
-		cone:           ctx.Value("cone").(bool),
 	}
 
 	if config.Fallbacks != nil {
@@ -145,6 +138,13 @@ func (s *Server) readFirstRequest(r io.Reader, first *buf.Buffer) (int64, error)
 	}
 }
 
+// SetSharedSession installs an optional handler before the listener starts.
+// It may handle the selected fallback using the original transport.
+// On decline any additional reads must be appended to the buffered prefix.
+func (s *Server) SetSharedSession(accept func(context.Context, stat.Connection, *buf.Buffer, routing.Dispatcher, string) (bool, error)) {
+	s.sharedSession = accept
+}
+
 // SetSharedTCPMatch is called before the listener starts.
 func (s *Server) SetSharedTCPMatch(match func(string, string, []byte) bool) {
 	s.sharedTCPMatch = match
@@ -222,7 +222,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	}
 
 	if isfb && shouldFallback {
-		return s.fallback(ctx, err, sessionPolicy, conn, iConn, napfb, first, firstLen, bufferedReader)
+		return s.fallback(ctx, err, sessionPolicy, conn, iConn, napfb, first, firstLen, bufferedReader, dispatcher)
 	} else if shouldFallback {
 		if s.sharedHTTP != nil {
 			s.sharedHTTP(conn, first.Bytes())
@@ -253,6 +253,10 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	inbound.User = user
 	sessionPolicy = s.policyManager.ForLevel(user.Level)
 
+	var cancel context.CancelFunc
+	ctx, cancel = c.ContextWithParents(ctx, user.Account.(*MemoryAccount).Ctx)
+	defer cancel()
+
 	if destination.Network == net.Network_UDP { // handle udp request
 		return s.handleUDPPayload(ctx, sessionPolicy, &PacketReader{Reader: clientReader}, &PacketWriter{Writer: conn}, dispatcher)
 	}
@@ -274,7 +278,7 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 	defer cancel()
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 	defer timer.SetTimeout(0)
-	udpServer := udp.NewDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
+	udpServer := routing.NewUDPDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
 		udpPayload := packet.Payload
 		if udpPayload.UDP == nil {
 			udpPayload.UDP = &packet.Source
@@ -287,7 +291,7 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 			timer.Update()
 		}
 	})
-	defer udpServer.RemoveRay()
+	defer udpServer.Close()
 
 	inbound := session.InboundFromContext(ctx)
 	user := inbound.User
@@ -327,7 +331,7 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 				}
 				errors.LogInfo(ctx, "tunnelling request to ", destination)
 
-				if !s.cone || dest == nil {
+				if dest == nil {
 					dest = &destination
 				}
 
@@ -386,7 +390,7 @@ func (s *Server) handleConnection(ctx context.Context, sessionPolicy policy.Sess
 	return nil
 }
 
-func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.Session, connection stat.Connection, iConn stat.Connection, napfb map[string]map[string]map[string]*Fallback, first *buf.Buffer, firstLen int64, reader buf.Reader) error {
+func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.Session, connection stat.Connection, iConn stat.Connection, napfb map[string]map[string]map[string]*Fallback, first *buf.Buffer, firstLen int64, reader buf.Reader, dispatcher routing.Dispatcher) error {
 	if err := connection.SetReadDeadline(time.Time{}); err != nil {
 		errors.LogWarningInner(ctx, err, "unable to set back read deadline")
 	}
@@ -473,6 +477,12 @@ func (s *Server) fallback(ctx context.Context, err error, sessionPolicy policy.S
 	fb := pfb[path]
 	if fb == nil {
 		return errors.New(`failed to find the default "path" config`)
+	}
+	if s.sharedSession != nil && path == "" && fb.Xver == 1 && fb.Type == "tcp" {
+		if handled, err := s.sharedSession(ctx, connection, first, dispatcher, fb.Dest); handled || err != nil {
+			first.Release()
+			return err
+		}
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

@@ -18,7 +18,6 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 )
@@ -139,7 +138,7 @@ func TestH2LooksLikeGoServer(t *testing.T) {
 // TestH2StalledStreams:一批流的目标完全不读,同一连接上别的流照常收发,堆积的内存有上限。
 func TestH2StalledStreams(t *testing.T) {
 	release := make(chan struct{})
-	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *transport.Link) {
+	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *buf.Link) {
 		if dest.Address.String() == "stuck.test" {
 			select {
 			case <-release:
@@ -262,7 +261,7 @@ func TestH2ResetAfterEnd(t *testing.T) {
 	for i := range results {
 		results[i] = make(chan result, 1)
 	}
-	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *transport.Link) {
+	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *buf.Link) {
 		i := int(dest.Port) - 1000
 		if i%2 == 1 {
 			link.Writer.WriteMultiBuffer(buf.MergeBytes(nil, []byte("banner")))
@@ -316,7 +315,7 @@ func TestH2ResetAfterEnd(t *testing.T) {
 
 // TestH2ErrorHandling:协议错误按 RFC 9113 收场,只影响该影响的范围。
 func TestH2ErrorHandling(t *testing.T) {
-	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *transport.Link) {
+	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *buf.Link) {
 		if dest.Port == 1 { // 目标连不上
 			common.Interrupt(link.Reader)
 			common.Interrupt(link.Writer)
@@ -387,7 +386,7 @@ func hangUp(conn *gotls.Conn) {
 
 // TestNoLeak:正常结束、客户端重置、连接直接断、目标先断、慢消费中断开之后,都不能留下 goroutine。
 func TestNoLeak(t *testing.T) {
-	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *transport.Link) {
+	d := &testDispatcher{serve: func(ctx context.Context, dest xnet.Destination, link *buf.Link) {
 		switch dest.Address.String() {
 		case "close.test": // 目标收一点就断
 			mb, _ := link.Reader.ReadMultiBuffer()

@@ -7,7 +7,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	. "github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/pipe"
+	"github.com/xtls/xray-core/common/pipe"
 )
 
 // 出站 handler 在 sniffing 改写 UDP 目标后用 EndpointOverrideReader/Writer 包 link,freedom 与 handler

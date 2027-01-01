@@ -22,20 +22,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/tls"
-	"github.com/xtls/xray-core/transport/pipe"
 	"golang.org/x/net/http2"
 )
 
 // testDispatcher 把每次 Dispatch 交给 serve,两端各是一根管道(与真的 dispatcher 一样)。
 type testDispatcher struct {
-	serve func(ctx context.Context, dest xnet.Destination, link *transport.Link)
+	serve func(ctx context.Context, dest xnet.Destination, link *buf.Link)
 
 	mu       sync.Mutex
 	contexts []context.Context
@@ -46,11 +46,11 @@ type testDispatcher struct {
 func (*testDispatcher) Type() interface{} { return nil }
 func (*testDispatcher) Start() error      { return nil }
 func (*testDispatcher) Close() error      { return nil }
-func (*testDispatcher) DispatchLink(context.Context, xnet.Destination, *transport.Link) error {
+func (*testDispatcher) DispatchLink(context.Context, xnet.Destination, *buf.Link) error {
 	return nil
 }
 
-func (d *testDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d *testDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
 	d.mu.Lock()
 	d.contexts = append(d.contexts, ctx)
 	d.dests = append(d.dests, dest)
@@ -61,12 +61,12 @@ func (d *testDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*
 	}
 	upR, upW := pipe.New(pipe.WithSizeLimit(64 << 10))
 	downR, downW := pipe.New(pipe.WithSizeLimit(64 << 10))
-	go d.serve(ctx, dest, &transport.Link{Reader: upR, Writer: downW})
-	return &transport.Link{Reader: downR, Writer: upW}, nil
+	go d.serve(ctx, dest, &buf.Link{Reader: upR, Writer: downW})
+	return &buf.Link{Reader: downR, Writer: upW}, nil
 }
 
 // echo 原样送回,上行结束就结束下行。
-func echo(_ context.Context, _ xnet.Destination, link *transport.Link) {
+func echo(_ context.Context, _ xnet.Destination, link *buf.Link) {
 	for {
 		mb, err := link.Reader.ReadMultiBuffer()
 		if err != nil {
@@ -98,12 +98,11 @@ type testServer struct {
 }
 
 type testPolicy struct {
-	policy.DefaultManager
 	idle time.Duration
 }
 
 func (p testPolicy) ForLevel(level uint32) policy.Session {
-	s := p.DefaultManager.ForLevel(level)
+	s := policy.SessionDefault()
 	if p.idle > 0 {
 		s.Timeouts.ConnectionIdle = p.idle
 	}

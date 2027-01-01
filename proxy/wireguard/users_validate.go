@@ -120,8 +120,7 @@ func (s *Server) checkNewUser(user *protocol.MemoryUser) error {
 	}
 	var all []*protocol.MemoryUser
 	dupEmail := false
-	s.users.Range(func(key, value any) bool {
-		u := value.(*protocol.MemoryUser)
+	s.users.Range(func(_ [32]byte, u *protocol.MemoryUser) bool {
 		if user.Email != "" && u.Email == user.Email {
 			dupEmail = true
 		}

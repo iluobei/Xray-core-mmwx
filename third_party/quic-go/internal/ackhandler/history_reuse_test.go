@@ -8,7 +8,7 @@ import (
 )
 
 func TestHistoryStorageOptIn(t *testing.T) {
-	h := newSentPacketHistory(true)
+	h := newSentPacketHistory()
 	for i, p := range []*packet{
 		{},
 		{StreamFrames: []StreamFrame{{}}},
@@ -30,7 +30,7 @@ func TestHistoryStorageOptIn(t *testing.T) {
 }
 
 func TestHistoryStorageReuse(t *testing.T) {
-	h := newSentPacketHistory(true)
+	h := newSentPacketHistory()
 	p := historyDatagram()
 	const width = 512
 	for i := 0; i < width; i++ {
@@ -57,7 +57,7 @@ func TestHistoryStorageReuse(t *testing.T) {
 
 func TestHistoryAckBeyondGap(t *testing.T) {
 	for _, p := range []*packet{{StreamFrames: []StreamFrame{{}}}, historyDatagram()} {
-		h := newSentPacketHistory(true)
+		h := newSentPacketHistory()
 		h.SkippedPacket(0)
 		h.SentPacket(1, p)
 		h.SkippedPacket(2)
@@ -69,13 +69,13 @@ func TestHistoryAckBeyondGap(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if h.LowestPacketNumber() != 1 || h.Len() != 515 || h.NumOutstanding() != 2 {
+		if h.FirstPacketNumber() != 1 || h.Len() != 515 || h.NumOutstanding() != 2 {
 			t.Fatal("head changed across a gap")
 		}
 		if err := h.Remove(1); err != nil {
 			t.Fatal(err)
 		}
-		if h.LowestPacketNumber() != 515 || h.Len() != 1 || h.NumOutstanding() != 1 {
+		if h.FirstPacketNumber() != 515 || h.Len() != 1 || h.NumOutstanding() != 1 {
 			t.Fatal("failed to advance past gap")
 		}
 		h.DeclareLost(515)
@@ -85,7 +85,7 @@ func TestHistoryAckBeyondGap(t *testing.T) {
 	}
 }
 func BenchmarkHistoryAckBeyondGap(b *testing.B) {
-	h, p := newSentPacketHistory(true), historyDatagram()
+	h, p := newSentPacketHistory(), historyDatagram()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		start := protocol.PacketNumber(i) * 513

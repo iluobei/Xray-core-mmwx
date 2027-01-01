@@ -11,12 +11,10 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/transport"
+	core "github.com/xtls/xray-core/core/runtime"
 )
 
-func CopyConn(ctx context.Context, inboundConn net.Conn, link *transport.Link, serverConn net.Conn) error {
+func CopyConn(ctx context.Context, inboundConn net.Conn, link *buf.Link, serverConn net.Conn) error {
 	conn := &PipeConnWrapper{
 		W:    link.Writer,
 		Conn: inboundConn,
@@ -47,7 +45,7 @@ const defaultPipeIdle = 300 * time.Second
 // connIdleFromContext 取当前入站用户等级的 connIdle(policy 里的 Timeouts.ConnectionIdle)。
 func connIdleFromContext(ctx context.Context) time.Duration {
 	if v := core.FromContext(ctx); v != nil {
-		if pm, ok := v.GetFeature(policy.ManagerType()).(policy.Manager); ok {
+		if pm := v.Policy; pm != nil {
 			level := uint32(0)
 			if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.User != nil {
 				level = inbound.User.Level

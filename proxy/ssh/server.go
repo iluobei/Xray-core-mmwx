@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/policy"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
@@ -34,9 +36,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
+	core "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -69,7 +69,7 @@ type Server struct {
 	userMu sync.RWMutex
 	users  []*protocol.MemoryUser
 
-	policyManager policy.Manager
+	policyManager *policy.Instance
 	base          gossh.ServerConfig // 每条连接拷一份再挂上本连接的回调
 	guard         *authGuard
 	handshakes    chan struct{}
@@ -88,10 +88,10 @@ type serverConn struct {
 // NewServer 从配置构建 SSH 入站。
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	v := core.MustFromContext(ctx)
-	return newServer(v.GetFeature(policy.ManagerType()).(policy.Manager), config)
+	return newServer(v.Policy, config)
 }
 
-func newServer(pm policy.Manager, config *ServerConfig) (*Server, error) {
+func newServer(pm *policy.Instance, config *ServerConfig) (*Server, error) {
 	s := &Server{
 		policyManager: pm,
 		guard:         newAuthGuard(),
@@ -465,7 +465,7 @@ func (s *Server) handleDirectTCPIP(ctx context.Context, base *session.Inbound, u
 // streamContext 给一个 channel 准备独立的出站 / 嗅探 / 访问日志上下文(同 snell):
 // 一条 SSH 连接上并发多个 channel,这些都不能共用 proxyman 给整条连接的那一份。
 func streamContext(ctx context.Context, dest xnet.Destination) context.Context {
-	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
+	ctx = session.ContextWithOutbound(ctx, &session.Outbound{})
 	if content := session.ContentFromContext(ctx); content != nil {
 		ctx = session.ContextWithContent(ctx, &session.Content{SniffingRequest: content.SniffingRequest})
 	}
@@ -483,10 +483,4 @@ func streamContext(ctx context.Context, dest xnet.Destination) context.Context {
 		Status: log.AccessAccepted,
 		Email:  email,
 	})
-}
-
-func init() {
-	common.Must(common.RegisterConfig((*ServerConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		return NewServer(ctx, config.(*ServerConfig))
-	}))
 }
